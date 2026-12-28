@@ -51,7 +51,14 @@ INDEX = ROOT / "index.html"
 
 SCHEMA = 3
 SKI_DAYS = ["2027-01-19", "2027-01-20"]
+WINDOW_START = (dt.date.fromisoformat(SKI_DAYS[0]) - dt.timedelta(days=1)).isoformat()
+WINDOW_END = SKI_DAYS[-1]
 RAIN_TEMP_C = 1.0  # daytime max temp at mid-mountain must stay below this
+# approximate mid-mountain snowfall uplift over the JMA valley gauge (climatology prior)
+ELEV_FACTOR = 1.5
+# lead-time skill weight (days before ski day -> weight on the ensemble vs climatology)
+SKILL_POINTS = [(3, 1.0), (5, 0.9), (7, 0.72), (10, 0.35), (14, 0.05), (16, 0.0)]
+ENSEMBLE_PRIOR_MEMBERS = 4.0  # pseudo-members anchoring the ensemble probability to climatology
 
 TIERS = [
     {"id": "good", "label": "Good day", "fresh": 3.0, "temp": -4.0, "wind": 30.0},
@@ -93,11 +100,11 @@ for _r in RESORTS:
     _r["mid"] = int(round((_r["base"] + _r["top"]) / 2))
 
 MODELS = [
-    {"id": "ecmwf_ifs025", "label": "ECMWF IFS", "suffix": "ecmwf_ifs025_ensemble"},
-    {"id": "ecmwf_aifs025", "label": "ECMWF AIFS", "suffix": "ecmwf_aifs025_ensemble"},
-    {"id": "gfs025", "label": "GFS", "suffix": "ncep_gefs025"},
-    {"id": "icon_global", "label": "ICON", "suffix": "icon_global_eps"},
-    {"id": "gem_global", "label": "GEM", "suffix": "gem_global_ensemble"},
+    {"id": "ecmwf_ifs025", "label": "ECMWF IFS", "suffix": "ecmwf_ifs025_ensemble", "horizon_hours": 357},
+    {"id": "ecmwf_aifs025", "label": "ECMWF AIFS", "suffix": "ecmwf_aifs025_ensemble", "horizon_hours": 363},
+    {"id": "gfs05", "label": "GFS 0.5°", "suffix": "ncep_gefs05", "horizon_hours": 826},
+    {"id": "icon_global", "label": "ICON", "suffix": "icon_global_eps", "horizon_hours": 190},
+    {"id": "gem_global", "label": "GEM", "suffix": "gem_global_ensemble", "horizon_hours": 850},
 ]
 
 CLIMATO_YEARS = list(range(1991, 2026))
@@ -192,7 +199,8 @@ def fetch_vars(resort, elevation, hourly):
         "elevation": elevation,
         "hourly": hourly,
         "models": ",".join(m["id"] for m in MODELS),
-        "forecast_days": 25,
+        "start_date": WINDOW_START,
+        "end_date": WINDOW_END,
         "timezone": "Asia/Tokyo",
     }
     url = "https://ensemble-api.open-meteo.com/v1/ensemble?" + urllib.parse.urlencode(params)
@@ -312,16 +320,6 @@ def summarise_resort(resort, mid_d, top_d):
         if not snow:
             continue
 
-        last_valid = None
-        for i in range(len(times) - 1, -1, -1):
-            if any(mid_h[k][i] is not None for k in snow.values()):
-                last_valid = times[i]
-                break
-        h_hours = None
-        if last_valid:
-            start = dt.datetime.fromisoformat(times[0])
-            h_hours = int((dt.datetime.fromisoformat(last_valid) - start).total_seconds() // 3600)
-
         ids = sorted(set(snow) & set(temp) & set(wind))
         rows_by_day = {day: [] for day in SKI_DAYS}
         for mid_ in ids:
@@ -334,8 +332,7 @@ def summarise_resort(resort, mid_d, top_d):
         model_rows[model["id"]] = rows_by_day
         model_meta[model["id"]] = {
             "label": model["label"],
-            "horizon": last_valid,
-            "horizon_hours": h_hours,
+            "horizon_hours": model.get("horizon_hours"),
             "in_range": any(len(rows_by_day[d]) > 0 for d in SKI_DAYS),
             "n": max((len(rows_by_day[d]) for d in SKI_DAYS), default=0),
         }
@@ -439,23 +436,23 @@ def latest_run():
 
 
 def print_summary(run):
+    clim = build_climatology()
     print(f"\nRun {run['run_at_jst']}  |  ski days {', '.join(SKI_DAYS)} JST")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
         models = ", ".join(f"{m['label']}({m['n']})" for m in rr["models"].values() if m.get("in_range"))
         print(f"\n{r['name']} (mid {rr['mid']} m, summit {rr['top']} m) — {models or 'no models in range'}")
         for day in SKI_DAYS:
-            p = rr["days"][day]["pooled"]
-            if not p:
-                print(f"  {day_label(day)}: out of range")
-                continue
-            print(f"  {day_label(day)}: n={p['n']}  GOOD {p['p_good']}% · POWDER {p['p_powder']}% · PERFECT {p['p_perfect']}%  | "
-                  f"med {p['median_fresh']:.0f} cm (P10–P90 {p['p10_fresh']:.0f}–{p['p90_fresh']:.0f}) · "
-                  f"cold {p['p_cold']}% calm {p['p_calm']}% no-rain {p['p_no_rain']}% | "
-                  f"{p['median_temp']:.0f}°C · wind {p['median_wind']:.0f} km/h")
-        e = rr.get("either_day", {}).get("p")
-        if e:
-            print(f"  either day: GOOD {e.get('good')}% · POWDER {e.get('powder')}% · PERFECT {e.get('perfect')}%")
+            v = day_view(run, r["id"], day, clim)
+            q = v["q"]
+            print(f"  {day_label(day)}: lead {v['lead']}d, model weight {v['weight']:.2f}, n={v['n']}  "
+                  f"NEEDLE good {v['p']['good']}% · powder {v['p']['powder']}% · perfect {v['p']['perfect']}%  "
+                  f"(raw {v['raw_p']['good']}/{v['raw_p']['powder']}/{v['raw_p']['perfect']}%, "
+                  f"climo {v['climo_p']['good']}/{v['climo_p']['powder']}/{v['climo_p']['perfect']}%)")
+            print(f"      fresh median {q['median']:.0f} cm (P10–P90 {q['p10']:.0f}–{q['p90']:.0f})"
+                  + (f" · {v['median_temp']:.0f}°C · wind {v['median_wind']:.0f} km/h" if v['median_temp'] is not None else " · climatology only"))
+        ev = either_view(run, r["id"], clim)
+        print(f"  either day: good {ev['p']['good']}% · powder {ev['p']['powder']}% · perfect {ev['p']['perfect']}%")
 
 
 def cmd_report():
@@ -473,29 +470,23 @@ def cmd_history():
     if not hist:
         print("No runs yet.")
         return
+    clim = build_climatology()
     for r in RESORTS:
-        print(f"\n{r['name']} — good / powder / perfect chance")
-        print(f"  {'run (JST)':<22} {'lead':>5} {'n':>4} " +
-              " ".join(f"{day_label(d):>20}" for d in SKI_DAYS) + f" {'either':>20}")
+        print(f"\n{r['name']} — good / powder / perfect chance (calibrated needles)")
+        print(f"  {'run (JST)':<22} {'lead':>4} {'w':>4} " +
+              " ".join(f"{day_label(d):>18}" for d in SKI_DAYS) + f" {'either':>18}")
         for run in hist:
-            rr = run["resorts"].get(r["id"], {})
-            lead = (dt.date.fromisoformat(SKI_DAYS[0]) -
-                    dt.datetime.strptime(run["run_at_jst"], "%Y-%m-%d %H:%M JST").date()).days
+            run_day = dt.datetime.strptime(run["run_at_jst"], "%Y-%m-%d %H:%M JST").date()
+            lead = (dt.date.fromisoformat(SKI_DAYS[0]) - run_day).days
             cells = []
-            n = 0
+            w = 0.0
             for d in SKI_DAYS:
-                p = rr.get("days", {}).get(d, {}).get("pooled")
-                if p:
-                    cells.append(f"{p['p_good']:>6}/{p['p_powder']}/{p['p_perfect']}%")
-                    n = p["n"]
-                else:
-                    cells.append(f"{'–':>20}")
-            e = rr.get("either_day", {}).get("p")
-            if e:
-                cells.append(f"{e['good']:>6}/{e['powder']}/{e['perfect']}%")
-            else:
-                cells.append(f"{'–':>20}")
-            print(f"  {run['run_at_jst']:<22} {lead:>4}d {n:>4} " + " ".join(f"{c:>20}" for c in cells))
+                v = day_view(run, r["id"], d, clim)
+                cells.append(f"{v['p']['good']}/{v['p']['powder']}/{v['p']['perfect']}%")
+                w = v["weight"]
+            ev = either_view(run, r["id"], clim)
+            cells.append(f"{ev['p']['good']}/{ev['p']['powder']}/{ev['p']['perfect']}%")
+            print(f"  {run['run_at_jst']:<22} {lead:>3}d {w:>4.2f} " + " ".join(f"{c:>18}" for c in cells))
 
 
 # ---------------------------------------------------------------- JMA climatology
@@ -586,9 +577,129 @@ def build_climatology(force=False):
             },
             "daily19": dist_stats(d19s),
             "daily20": dist_stats(d20s),
+            "daily_values": {"19": d19s, "20": d20s},
             "depth_median": round(pct(sorted(deeps), 50), 1) if deeps else None,
         }
     CLIMATO.write_text(json.dumps(out, indent=1))
+    return out
+
+
+# ---------------------------------------------------------------- calibration
+
+def skill_weight(lead):
+    """Weight on the ensemble vs climatology, by lead time in days."""
+    pts = SKILL_POINTS
+    if lead <= pts[0][0]:
+        return pts[0][1]
+    if lead >= pts[-1][0]:
+        return pts[-1][1]
+    for (l1, w1), (l2, w2) in zip(pts, pts[1:]):
+        if l1 <= lead <= l2:
+            return w1 + (w2 - w1) * (lead - l1) / (l2 - l1)
+    return 0.0
+
+
+def climo_day_values(clim_r, day):
+    """JMA valley daily snowfall values for that calendar day, scaled to mid-mountain."""
+    key = str(int(day[-2:]))
+    vals = clim_r.get("daily_values", {}).get(key, [])
+    return sorted(v * ELEV_FACTOR for v in vals)
+
+
+def climo_quantiles(vals):
+    if not vals:
+        return {k: 0.0 for k in ("p10", "p25", "median", "p75", "p90")}
+    return {
+        "p10": round(pct(vals, 10), 1),
+        "p25": round(pct(vals, 25), 1),
+        "median": round(pct(vals, 50), 1),
+        "p75": round(pct(vals, 75), 1),
+        "p90": round(pct(vals, 90), 1),
+    }
+
+
+def climo_prob(vals, threshold):
+    """Jeffreys-smoothed frequency of days reaching a threshold (percent)."""
+    n = len(vals)
+    if not n:
+        return 0.0
+    k = sum(1 for v in vals if v >= threshold)
+    return 100.0 * (k + 0.5) / (n + 1.0)
+
+
+def calibrated_pct(raw_pct, n, p_climo, lead):
+    """Shrink raw ensemble frequency toward climatology, then weight by lead skill."""
+    w = skill_weight(lead)
+    if raw_pct is None or not n:
+        return round(p_climo), round(w, 2)
+    p_ens = (raw_pct / 100.0 * n + ENSEMBLE_PRIOR_MEMBERS * p_climo / 100.0) / (n + ENSEMBLE_PRIOR_MEMBERS)
+    p = w * p_ens + (1 - w) * p_climo / 100.0
+    return round(100.0 * p), round(w, 2)
+
+
+def day_view(run, resort_id, day, clim):
+    """Raw ensemble + climatology prior + calibrated values for one resort-day."""
+    rr = run["resorts"][resort_id]
+    raw = rr["days"].get(day, {}).get("pooled")
+    clim_r = clim.get(resort_id, {})
+    vals = climo_day_values(clim_r, day)
+    cq = climo_quantiles(vals)
+    run_date = dt.date.fromisoformat(run["run_at_jst"][:10])
+    lead = (dt.date.fromisoformat(day) - run_date).days
+    w = skill_weight(lead)
+
+    p_climo = {t["id"]: climo_prob(vals, t["fresh"]) for t in TIERS}
+    p_raw = {}
+    p_cal = {}
+    n = 0
+    if raw:
+        n = raw["n"]
+        for t in TIERS:
+            tid = t["id"]
+            p_raw[tid] = raw.get(f"p_{tid}")
+            p_cal[tid], _ = calibrated_pct(p_raw[tid], n, p_climo[tid], lead)
+    else:
+        for t in TIERS:
+            p_raw[t["id"]] = None
+            p_cal[t["id"]] = round(p_climo[t["id"]])
+
+    q_raw = None
+    if raw:
+        q_raw = {k: raw.get(f"{k}_fresh", 0.0) for k in ("p10", "p25", "median", "p75", "p90")}
+    if q_raw:
+        q = {k: round(w * q_raw[k] + (1 - w) * cq[k], 1) for k in cq}
+    else:
+        q = cq.copy()
+
+    return {
+        "lead": lead, "weight": round(w, 2), "n": n,
+        "raw": raw, "raw_p": p_raw,
+        "climo_p": {k: round(v) for k, v in p_climo.items()},
+        "p": p_cal, "q": q, "climo_q": cq,
+        "median_temp": raw["median_temp"] if raw else None,
+        "median_wind": raw["median_wind"] if raw else None,
+    }
+
+
+def either_view(run, resort_id, clim):
+    rr = run["resorts"][resort_id]
+    e = rr.get("either_day", {})
+    n = e.get("n", 0)
+    raw_p = e.get("p", {})
+    run_date = dt.date.fromisoformat(run["run_at_jst"][:10])
+    lead = (dt.date.fromisoformat(SKI_DAYS[0]) - run_date).days
+    views = {d: day_view(run, resort_id, d, clim) for d in SKI_DAYS}
+    out = {"n": n, "p": {}, "climo_p": {}, "raw_p": {}}
+    for t in TIERS:
+        tid = t["id"]
+        c1 = views[SKI_DAYS[0]]["climo_p"][tid] / 100.0
+        c2 = views[SKI_DAYS[1]]["climo_p"][tid] / 100.0
+        pc = 100.0 * (1 - (1 - c1) * (1 - c2))
+        rp = raw_p.get(tid) if n else None
+        cal, _ = calibrated_pct(rp, n, pc, lead)
+        out["climo_p"][tid] = round(pc)
+        out["raw_p"][tid] = rp
+        out["p"][tid] = cal
     return out
 
 
@@ -635,7 +746,7 @@ def needle_svg(p, accent, width=180, height=126):
     return "".join(parts)
 
 
-def range_needle_svg(median, p10, p25, p75, p90, accent, max_cm=20.0, width=180, height=126):
+def range_needle_svg(median, p10, p25, p75, p90, accent, max_cm=25.0, width=180, height=126):
     """Fresh-snow dial: needle = median, shaded wedge = P10–P90 (inner P25–P75)."""
     cx, cy, r = width / 2, 74, 53
 
@@ -675,7 +786,7 @@ def range_needle_svg(median, p10, p25, p75, p90, accent, max_cm=20.0, width=180,
             x2, y2 = pt_val(v, r + 4)
             parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                          f'stroke="#cbd5e1" stroke-width="1.2"/>')
-        if v % 10 == 0:
+        if v % 10 == 0 or abs(v - max_cm) < 0.01:
             lx, ly = pt_val(v, r + 14)
             anchor = "start" if v == 0 else ("end" if v >= max_cm else "middle")
             parts.append(f'<text x="{lx:.1f}" y="{ly + 3:.1f}" font-size="8.5" fill="#94a3b8" '
@@ -772,7 +883,6 @@ def build_report():
     parts.append(f"<div class='muted'>Tue Jan 19 &amp; Wed Jan 20, 2027 · Furano · Rusutsu · Kiroro · "
                  f"updated {run['run_at_jst']}</div>")
 
-    # model coverage banner
     any_rr = next(iter(run["resorts"].values()))
     meta = any_rr.get("models", {})
     in_range = [m for m in meta.values() if m.get("in_range")]
@@ -784,71 +894,84 @@ def build_report():
             jd = model_join_date(run, m)
             reach.append(f"{m['label']} from ~{jd.strftime('%b %-d')}" if jd else f"{m['label']} ?")
     cover_note = ""
-    if len(in_range) == 1 and in_range[0].get("label") == "GEM":
-        cover_note = ("<b>Heads up:</b> right now only the long-range GEM ensemble (25-day) reaches these dates — "
-                      "a rough prior, not a real forecast. ")
+    if in_range and all(m.get("label") in ("GEM", "GFS 0.5°") for m in in_range):
+        cover_note = ("<b>Heads up:</b> right now only the long-range coarse ensembles (GEM + GFS 0.5°) reach these "
+                      "dates, and at three weeks out a single day has almost no forecast skill. ")
     tier_txt = " · ".join(
         f"<b>{t['label']}</b> ≥{t['fresh']:.0f} cm, ≤{t['temp']:.0f}°C, wind ≤{t['wind']:.0f} km/h"
         for t in TIERS)
     parts.append(f"<div class='banner'>{cover_note}Ensemble coverage: {' · '.join(reach)}.<br>"
+                 f"Needles are <b>calibrated</b>: the raw ensemble frequency is shrunk toward a climatology prior "
+                 f"(JMA valley snowfall 1991–2025 ×{ELEV_FACTOR:g} for mid-mountain) and blended by lead-time skill — "
+                 f"pure climatology beyond ~16 days, model-dominated inside ~5–7 days.<br>"
                  f"Tiers add to “no rain” (daytime max &lt; +1 °C) and fresh snow in the 24 h to 9 a.m. at mid-mountain: "
                  f"{tier_txt}.</div>")
 
-    # cards
     parts.append("<div class='cards'>")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
         ac = ACCENTS[r["id"]]
+        views = {day: day_view(run, r["id"], day, clim) for day in SKI_DAYS}
+        ev = either_view(run, r["id"], clim)
+
         parts.append("<div class='card'>")
         parts.append(f"<div class='cardhead'><div class='resort'>{r['name']}</div>"
                      f"<span class='pill'>mid {r['mid']} m · summit {r['top']} m</span></div>")
         for day in SKI_DAYS:
-            p = rr["days"].get(day, {}).get("pooled")
+            v = views[day]
+            q = v["q"]
             d = dt.date.fromisoformat(day)
             parts.append("<div class='dayrow'>")
             parts.append(f"<div class='dayname'>{d.strftime('%a')}<span>{d.strftime('%b')} {d.day}</span></div>")
-            if p:
-                parts.append("<div class='tier'><div class='tierlabel'>Fresh snow</div>"
-                             f"{range_needle_svg(p['median_fresh'], p['p10_fresh'], p['p25_fresh'], p['p75_fresh'], p['p90_fresh'], ac)}"
-                             f"<div class='rangesub'>P10–P90 {p['p10_fresh']:.0f}–{p['p90_fresh']:.0f} cm</div></div>")
-                for tier in TIERS:
-                    parts.append(f"<div class='tier'><div class='tierlabel'>{tier['label']}</div>"
-                                 f"{needle_svg(p['p_' + tier['id']], ac)}</div>")
-                parts.append(f"<div class='daycaption'>{p['median_temp']:.0f}°C at 9 a.m. · "
-                             f"summit wind {p['median_wind']:.0f} km/h</div>")
+            parts.append("<div class='tier'><div class='tierlabel'>Fresh snow</div>"
+                         f"{range_needle_svg(q['median'], q['p10'], q['p25'], q['p75'], q['p90'], ac)}"
+                         f"<div class='rangesub'>P10–P90 {q['p10']:.0f}–{q['p90']:.0f} cm</div></div>")
+            for tier in TIERS:
+                parts.append(f"<div class='tier'><div class='tierlabel'>{tier['label']}</div>"
+                             f"{needle_svg(v['p'][tier['id']], ac)}</div>")
+            if v["median_temp"] is not None:
+                cap = (f"{v['median_temp']:.0f}°C at 9 a.m. · summit wind {v['median_wind']:.0f} km/h"
+                       f" · lead {v['lead']}d")
             else:
-                parts.append("<div class='tier' style='grid-column: 2 / -1; text-align:left'>"
-                             "<span class='muted'>out of range</span></div>")
+                cap = "climatology prior · no ensemble reaches this day yet"
+            parts.append(f"<div class='daycaption'>{cap}</div>")
             parts.append("</div>")
-        e = rr.get("either_day", {}).get("p") or {}
-        if e:
-            stats = "".join(
-                f"<span class='eitherstat'><i class='dot' style='background:{ac}'></i>{t['label']} <b>{e.get(t['id'])}%</b></span>"
-                for t in TIERS)
-            parts.append(f"<div class='eitherrow'><span class='muted'>At least one across the two days</span>{stats}</div>")
-        n = next((d["pooled"]["n"] for d in rr["days"].values() if d.get("pooled")), 0)
+
+        stats = "".join(
+            f"<span class='eitherstat'><i class='dot' style='background:{ac}'></i>{t['label']} <b>{ev['p'][t['id']]}%</b></span>"
+            for t in TIERS)
+        parts.append(f"<div class='eitherrow'><span class='muted'>At least one across the two days</span>{stats}</div>")
+        n_max = max((views[d]["n"] for d in SKI_DAYS), default=0)
         mods = ", ".join(m["label"] for m in rr["models"].values() if m.get("in_range"))
-        parts.append(f"<div class='muted' style='margin-top:8px'>{n} ensemble members · {mods or '—'}</div>")
+        if n_max:
+            parts.append(f"<div class='muted' style='margin-top:8px'>{n_max} ensemble members in range · {mods}</div>")
+        else:
+            parts.append("<div class='muted' style='margin-top:8px'>No ensemble in range yet — climatology prior</div>")
         parts.append("</div>")
     parts.append("</div>")
 
-    # details
+    # ------------------------------------------------------------ details
     parts.append("<details><summary>What's behind the needles</summary>")
     parts.append("<div class='note'>Each ensemble member (a perturbed forecast run) is scored against three nested tiers "
-                 "for each ski day. The needle is the % of members that pass.<br>"
+                 "for each ski day.<br>"
                  + "".join(
                      f"• <b>{t['label']}</b> — ≥{t['fresh']:.0f} cm fresh (24 h to 09:00 JST, mid-mountain), "
                      f"09:00 temp ≤ {t['temp']:.0f}&nbsp;°C, daytime max &lt; +{RAIN_TEMP_C:.0f}&nbsp;°C, "
                      f"daytime max summit wind ≤ {t['wind']:.0f} km/h<br>" for t in TIERS)
-                 + "On each day row, the <b>fresh snow</b> dial shows the spread: needle = median member, "
-                 "shaded wedge = P10–P90 range (darker inner wedge = P25–P75). The three probability dials give the "
-                 "% of members meeting each tier. The caption under the row is the median member's 9 a.m. temperature "
-                 "and summit wind. "
-                 "Day-specific forecast skill fades past ~10 days (NOAA: ~90% at 5 days, ~80% at 7, ~50% at 10) — "
-                 "treat the needles as a trend until about Jan 13–16.</div>")
+                 + "On each day row, the <b>fresh snow</b> dial shows the spread: needle = median, "
+                 "shaded wedge = P10–P90 range (darker inner wedge = P25–P75). The three probability dials show the "
+                 "calibrated % chance of each tier. The caption is the ensemble median 9 a.m. temperature and summit wind.<br><br>"
+                 "<b>Calibration.</b> Raw ensembles are biased and underdispersed, and at 3 weeks out a specific day has "
+                 "almost no skill (NOAA: ~90% at 5 days, ~80% at 7, ~50% at 10; skill fades by ~2 weeks). So each tier's raw "
+                 "ensemble frequency is shrunk toward a climatology prior (4 pseudo-members; prior from JMA station daily "
+                 "snowfall 1991–2025, valley values ×1.5 as an approximate mid-mountain uplift, Jeffreys-smoothed; "
+                 "snowfall only, as January is nearly always cold and calm) and "
+                 "weighted by lead-time skill: weight 1.0 at ≤3 days, 0.9 at 5, 0.72 at 7, 0.35 at 10, 0.05 at 14, 0 "
+                 "beyond 16 days. The fresh-snow dial blends the corresponding quantiles the same way. Raw ensemble "
+                 "numbers are in the tables below.</div>")
 
-    # per-model table
-    parts.append("<h2>By model</h2>")
+    # by model (raw)
+    parts.append("<h2>By model (raw ensemble, uncalibrated)</h2>")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
         parts.append(f"<h3>{r['name']}</h3>")
@@ -875,8 +998,22 @@ def build_report():
                              f"<td>{f2}</td><td>{g2}</td></tr>")
         parts.append("</table>")
 
-    # pooled breakdown
-    parts.append("<h2>Condition breakdown (pooled)</h2>")
+    # calibration table
+    parts.append("<h2>Calibration (needle = calibrated)</h2>")
+    parts.append("<table><tr><th>resort · day</th><th>lead</th><th>model weight</th><th>members</th>"
+                 "<th>raw ensemble G/P/Pf</th><th>climatology prior G/P/Pf</th><th>needle G/P/Pf</th></tr>")
+    for r in RESORTS:
+        for day in SKI_DAYS:
+            v = day_view(run, r["id"], day, clim)
+            fmt = lambda d: "/".join(str(d[k]) for k in ("good", "powder", "perfect"))
+            raw_txt = fmt(v["raw_p"]) + "%" if v["n"] else "–"
+            parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td><td>{v['lead']}d</td>"
+                         f"<td>{v['weight']:.2f}</td><td>{v['n']}</td><td>{raw_txt}</td>"
+                         f"<td>{fmt(v['climo_p'])}%</td><td>{fmt(v['p'])}%</td></tr>")
+    parts.append("</table>")
+
+    # condition breakdown (raw pooled)
+    parts.append("<h2>Condition breakdown (raw pooled ensemble)</h2>")
     parts.append("<table><tr><th>resort · day</th><th>Good</th><th>Powder</th><th>Perfect</th>"
                  "<th>≥3 cm</th><th>≥10 cm</th><th>≥20 cm</th>"
                  "<th>cold ≤-4°</th><th>wind ≤30</th><th>no rain</th>"
@@ -886,7 +1023,7 @@ def build_report():
         for day in SKI_DAYS:
             p = rr["days"].get(day, {}).get("pooled")
             if not p:
-                parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td><td colspan='11' class='muted'>out of range</td></tr>")
+                parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td><td colspan='11' class='muted'>no ensemble in range</td></tr>")
                 continue
             parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td>"
                          f"<td>{p['p_good']}%</td><td>{p['p_powder']}%</td><td>{p['p_perfect']}%</td>"
@@ -896,23 +1033,26 @@ def build_report():
     parts.append("</table>")
 
     # climatology
-    parts.append("<h2>Climatology context</h2>")
-    parts.append("<div class='muted'>JMA valley stations (well below the slopes), 1991–2025 — per-day snowfall frequency:</div>")
+    parts.append("<h2>Climatology prior</h2>")
+    parts.append(f"<div class='muted'>JMA valley stations, 1991–2025; prior applies ×{ELEV_FACTOR:g} elevation uplift "
+                 "and Jeffreys smoothing. G / P / Pf = prior chance of each tier on that day.</div>")
     parts.append("<table><tr><th>resort (station)</th><th>elev</th><th>Jan 19 avg</th><th>Jan 20 avg</th>"
-                 "<th>≥3 cm/day</th><th>≥10 cm/day</th><th>≥20 cm/day</th></tr>")
+                 "<th>Jan 19 prior G/P/Pf</th><th>Jan 20 prior G/P/Pf</th></tr>")
     for r in RESORTS:
         c = clim.get(r["id"])
         if not c or not c.get("stats"):
             continue
-        g = c.get("daily_p_ge", {})
+        v1 = day_view(run, r["id"], SKI_DAYS[0], clim)
+        v2 = day_view(run, r["id"], SKI_DAYS[1], clim)
+        fmt = lambda d: "/".join(str(d[k]) for k in ("good", "powder", "perfect"))
         parts.append(f"<tr><td>{r['name']} ({c['station']})</td><td>{c['elev']} m</td>"
                      f"<td>{c['daily19']['mean']:.0f} cm</td><td>{c['daily20']['mean']:.0f} cm</td>"
-                     f"<td>{g.get('3', '–')}%</td><td>{g.get('10', '–')}%</td><td>{g.get('20', '–')}%</td></tr>")
+                     f"<td>{fmt(v1['climo_p'])}%</td><td>{fmt(v2['climo_p'])}%</td></tr>")
     parts.append("</table>")
 
     # history
     parts.append("<h2>Run history</h2>")
-    parts.append("<div class='muted'>Good / powder / perfect chance from each run — watch it settle as Jan 19–20 gets closer.</div>")
+    parts.append("<div class='muted'>Calibrated good / powder / perfect chance from each run.</div>")
     parts.append("<table><tr><th>run (JST)</th><th>lead</th>" +
                  "".join(f"<th>{r['name']} · {d[5:]}</th>" for r in RESORTS for d in SKI_DAYS) +
                  "</tr>")
@@ -921,15 +1061,15 @@ def build_report():
                 dt.datetime.strptime(run_i["run_at_jst"], "%Y-%m-%d %H:%M JST").date()).days
         parts.append(f"<tr><td>{run_i['run_at_jst']}</td><td>{lead}d</td>")
         for r in RESORTS:
-            rr = run_i["resorts"].get(r["id"], {})
             for d in SKI_DAYS:
-                p = rr.get("days", {}).get(d, {}).get("pooled")
-                parts.append(f"<td>{p['p_good']}/{p['p_powder']}/{p['p_perfect']}%</td>" if p else "<td>–</td>")
+                v = day_view(run_i, r["id"], d, clim)
+                parts.append(f"<td>{v['p']['good']}/{v['p']['powder']}/{v['p']['perfect']}%</td>")
         parts.append("</tr>")
     parts.append("</table>")
 
-    parts.append("<div class='muted' style='margin-top:24px'>Data: Open-Meteo ensemble API (ECMWF IFS/AIFS, NCEP GFS, DWD ICON, CMC GEM); "
-                 "climatology: Japan Meteorological Agency AMeDAS daily records. Generated by snowcast.py.</div>")
+    parts.append("<div class='muted' style='margin-top:24px'>Data: Open-Meteo ensemble API (ECMWF IFS/AIFS, NCEP GEFS "
+                 "0.5°, DWD ICON, CMC GEM); climatology: Japan Meteorological Agency AMeDAS daily records. "
+                 "Generated by snowcast.py.</div>")
     parts.append("</details></div></body></html>")
 
     html = "".join(parts)
