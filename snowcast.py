@@ -604,7 +604,8 @@ def needle_svg(p, accent, width=180, height=126):
         return f"{x:.1f} {y:.1f}"
 
     left, right, val = pt(0, r), pt(100, r), pt(p, r)
-    big_arc = 1 if p > 50 else 0
+    # the dial is a semicircle (max sweep 180°), so the large-arc flag is always 0
+    big_arc = 0
     sw = 8.5
 
     parts = [f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
