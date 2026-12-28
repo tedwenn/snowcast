@@ -1305,6 +1305,22 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
         path.write_text(html)
 
 
+def cmd_preview(days, out_path):
+    """One-off forecast for other target days; does not touch history or the live report."""
+    global SKI_DAYS, WINDOW_START, WINDOW_END, FOCUS_DAYS
+    if len(days) != 2:
+        raise SystemExit("preview expects two days")
+    SKI_DAYS = days
+    FOCUS_DAYS = days
+    WINDOW_START = (dt.date.fromisoformat(days[0]) - dt.timedelta(days=1)).isoformat()
+    WINDOW_END = days[-1]
+    run = fetch_run()
+    clim = clim_from_cache_for_days(days)
+    build_report(run=run, hist=[run], clim=clim, out_paths=(out_path,))
+    print_summary(run, clim=clim)
+    print(f"\npreview written to {out_path}")
+
+
 # ---------------------------------------------------------------- cli
 
 def main():
