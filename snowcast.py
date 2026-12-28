@@ -1283,28 +1283,62 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
       var rows = Array.prototype.slice.call(document.querySelectorAll('.dayrow[data-date]'));
       var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
       var resorts = __NRESORTS__;
-      function apply() {
-        var a = start.value, b = stop.value;
-        if (!a || !b) return;
-        if (a > b) { var t = a; a = b; b = t; start.value = a; stop.value = b; }
+      var minDate = start.min, maxDate = start.max;
+      var dateRe = /^\\d{4}-\\d{2}-\\d{2}$/;
+
+      function clampRange(a, b) {
+        if (a < minDate) a = minDate;
+        if (b < minDate) b = minDate;
+        if (a > maxDate) a = maxDate;
+        if (b > maxDate) b = maxDate;
+        if (a > b) { var t = a; a = b; b = t; }
+        return [a, b];
+      }
+
+      function readUrl() {
+        var p = new URLSearchParams(window.location.search);
+        var a = p.get('start'), b = p.get('stop');
+        if (!a || !b || !dateRe.test(a) || !dateRe.test(b)) return false;
+        var r = clampRange(a, b);
+        start.value = r[0];
+        stop.value = r[1];
+        return true;
+      }
+
+      function writeUrl(a, b) {
+        var url = new URL(window.location.href);
+        url.searchParams.set('start', a);
+        url.searchParams.set('stop', b);
+        try { window.history.replaceState(null, '', url.toString()); } catch (e) {}
+      }
+
+      function apply(write) {
+        if (!start.value || !stop.value) return;
+        var r = clampRange(start.value, stop.value);
+        start.value = r[0];
+        stop.value = r[1];
         var visible = 0;
-        rows.forEach(function (r) {
-          var show = r.getAttribute('data-date') >= a && r.getAttribute('data-date') <= b;
-          r.style.display = show ? '' : 'none';
+        rows.forEach(function (row) {
+          var show = row.getAttribute('data-date') >= r[0] && row.getAttribute('data-date') <= r[1];
+          row.style.display = show ? '' : 'none';
           if (show) visible += 1;
         });
         cards.forEach(function (c) {
-          var has = Array.prototype.slice.call(c.querySelectorAll('.dayrow[data-date]')).some(function (r) {
-            return r.style.display !== 'none';
+          var has = Array.prototype.slice.call(c.querySelectorAll('.dayrow[data-date]')).some(function (row) {
+            return row.style.display !== 'none';
           });
           c.style.display = has ? '' : 'none';
         });
         var days = Math.round(visible / resorts);
         note.textContent = 'showing ' + days + ' day' + (days === 1 ? '' : 's');
+        if (write) writeUrl(r[0], r[1]);
       }
-      start.addEventListener('change', apply);
-      stop.addEventListener('change', apply);
-      apply();
+
+      start.addEventListener('change', function () { apply(true); });
+      stop.addEventListener('change', function () { apply(true); });
+      window.addEventListener('popstate', function () { readUrl(); apply(false); });
+      readUrl();
+      apply(false);
     })();
     </script>
     """.replace("__NRESORTS__", str(len(RESORTS)))

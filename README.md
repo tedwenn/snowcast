@@ -53,7 +53,8 @@ Open-Meteo ensemble API — ECMWF IFS (51), ECMWF AIFS (51), GEFS 0.5° (31,
 published for GEM/ICON, so sustained wind is used for consistency). Requests are
 trimmed via `start_date`/`end_date` to the available window (Dec 1–Jan 31
 intersect tomorrow … +34 days), and the page renders every day in it; the date
-inputs just filter the rows.
+inputs just filter the rows. The selected range is kept in the URL
+(`?start=2026-12-29&stop=2026-12-31`), so links are shareable and reload-safe.
 
 | model | horizon | first covers Jan 19–20 |
 |---|---|---|
