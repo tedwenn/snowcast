@@ -14,8 +14,8 @@ probabilistic spread (shaded P10–P90 wedge, darker inner P25–P75):
   window, not whether it's untracked/packed.
 - **Wind · summit daytime max** — 0–60 km/h scale. Daytime (09–16) maximum
   10 m wind at the summit; lower is better (snow stays light, lifts run).
-- **Temp · 9 a.m. mid-mountain** — −25 to +5 °C scale. Colder is drier powder
-  down to about −18 °C; near 0 °C is wet; above +1 °C risks rain.
+- **Temp · 9 a.m. mid-mountain** — −20 to +40 °F scale. Colder is drier powder
+  down to about 0 °F; near 32 °F is wet; above 34 °F risks rain.
 
 Wind and temp show raw ensemble quantiles; fresh snow is calibrated (below).
 Each card footer also shows the calibrated chance of at least one
@@ -23,9 +23,9 @@ Each card footer also shows the calibrated chance of at least one
 
 | tier | fresh snow | 09:00 temp (mid) | daytime max temp (mid) | daytime max wind (summit) |
 |---|---|---|---|---|
-| **Good day** | ≥ 1.2 in (3 cm) | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
-| **Powder day** | ≥ 3.9 in (10 cm) | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
-| **Perfect powder** | ≥ 7.9 in (20 cm) | ≤ -8 °C | < +1 °C | ≤ 25 km/h |
+| **Good day** | ≥ 1.2 in (3 cm) | ≤ 25 °F | < 34 °F | ≤ 30 km/h |
+| **Powder day** | ≥ 3.9 in (10 cm) | ≤ 25 °F | < 34 °F | ≤ 30 km/h |
+| **Perfect powder** | ≥ 7.9 in (20 cm) | ≤ 18 °F | < 34 °F | ≤ 25 km/h |
 
 ## Calibration (why 0% isn't zero)
 

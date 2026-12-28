@@ -230,6 +230,10 @@ def var_members(hourly, var, suffix):
     return out
 
 
+def c_to_f(c):
+    return c * 9.0 / 5.0 + 32.0
+
+
 def interp_points(points, x):
     pts = sorted(points)
     if x <= pts[0][0]:
@@ -440,13 +444,13 @@ def summarise_resort(resort, mid_d, top_d):
     }
 
 
-def cmd_update():
+def fetch_run():
     print(f"snowcast: fetching ensembles for {', '.join(SKI_DAYS)} ...", file=sys.stderr)
     run = {
         "v": SCHEMA,
         "run_at_jst": now_jst(),
         "generated_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "ski_days": SKI_DAYS,
+        "ski_days": list(SKI_DAYS),
         "resorts": {},
     }
     for idx, r in enumerate(RESORTS):
@@ -456,7 +460,11 @@ def cmd_update():
         mid_d = fetch_vars(r, r["mid"], "snowfall,temperature_2m")
         top_d = fetch_vars(r, r["top"], "wind_speed_10m")
         run["resorts"][r["id"]] = summarise_resort(r, mid_d, top_d)
+    return run
 
+
+def cmd_update():
+    run = fetch_run()
     with HISTORY.open("a") as f:
         f.write(json.dumps(run) + "\n")
     build_climatology()
@@ -486,8 +494,9 @@ def latest_run():
     return hist[-1] if hist else None
 
 
-def print_summary(run):
-    clim = build_climatology()
+def print_summary(run, clim=None):
+    if clim is None:
+        clim = build_climatology()
     print(f"\nRun {run['run_at_jst']}  |  ski days {', '.join(SKI_DAYS)} JST")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
@@ -504,7 +513,7 @@ def print_summary(run):
             extra = ""
             if qw and qt:
                 extra = (f" · wind {qw['median']:.0f} km/h (P10–P90 {qw['p10']:.0f}–{qw['p90']:.0f})"
-                         f" · temp {qt['median']:.0f}°C (P10–P90 {qt['p10']:.0f} to {qt['p90']:.0f})")
+                         f" · temp {c_to_f(qt['median']):.0f}°F (P10–P90 {c_to_f(qt['p10']):.0f} to {c_to_f(qt['p90']):.0f})")
             print(f"      fresh median {q['median'] / 2.54:.1f} in (P10–P90 {q['p10'] / 2.54:.1f}–{q['p90'] / 2.54:.1f})" + extra
                   + ("" if v['median_temp'] is not None else " · climatology only"))
         ev = either_view(run, r["id"], clim)
@@ -543,6 +552,21 @@ def cmd_history():
             ev = either_view(run, r["id"], clim)
             cells.append(f"{ev['p']['good']}/{ev['p']['powder']}/{ev['p']['perfect']}%")
             print(f"  {run['run_at_jst']:<22} {lead:>3}d {w:>4.2f} " + " ".join(f"{c:>18}" for c in cells))
+
+
+def cmd_preview(days, out_path):
+    """Run a one-off forecast for different target days; does not touch history or the live report."""
+    global SKI_DAYS, WINDOW_START, WINDOW_END
+    if len(days) != 2:
+        raise SystemExit("preview expects two days")
+    SKI_DAYS = days
+    WINDOW_START = (dt.date.fromisoformat(days[0]) - dt.timedelta(days=1)).isoformat()
+    WINDOW_END = days[-1]
+    run = fetch_run()
+    clim = clim_from_cache_for_days(days)
+    build_report(run=run, hist=[run], clim=clim, out_paths=(out_path,))
+    print_summary(run, clim=clim)
+    print(f"\npreview written to {out_path}")
 
 
 # ---------------------------------------------------------------- JMA climatology
@@ -637,6 +661,28 @@ def build_climatology(force=False):
             "depth_median": round(pct(sorted(deeps), 50), 1) if deeps else None,
         }
     CLIMATO.write_text(json.dumps(out, indent=1))
+    return out
+
+
+def clim_from_cache_for_days(days):
+    """Climatology dict for arbitrary January target days, straight from the JMA cache."""
+    cache = json.loads(JMA_CACHE.read_text()) if JMA_CACHE.exists() else {}
+    cache = {k: {int(day): v for day, v in d.items()} for k, d in cache.items()}
+    out = {}
+    for r in RESORTS:
+        st = r["jma"]
+        dv = {}
+        for day in days:
+            dd = dt.date.fromisoformat(day)
+            if dd.month != 1:
+                raise SystemExit("preview climatology cache only covers January")
+            vals = []
+            for y in CLIMATO_YEARS:
+                rec = cache.get(f"{st['prec_no']}_{st['block_no']}_{y}", {}).get(dd.day, {})
+                if rec.get("snowfall") is not None:
+                    vals.append(rec["snowfall"])
+            dv[str(dd.day)] = vals
+        out[r["id"]] = {"station": st["name"], "elev": st["elev"], "daily_values": dv}
     return out
 
 
@@ -959,10 +1005,22 @@ def model_join_date(run, m):
     return join_dt.date()
 
 
-def build_report():
-    hist = load_history()
-    clim = build_climatology()
-    run = hist[-1] if hist else None
+def build_report(run=None, hist=None, clim=None, out_paths=None):
+    if hist is None:
+        hist = load_history()
+    if clim is None:
+        clim = build_climatology()
+    if run is None and hist:
+        run = hist[-1]
+    if out_paths is None:
+        out_paths = (REPORT, INDEX)
+    dates = [dt.date.fromisoformat(d) for d in SKI_DAYS]
+    if len(dates) == 2:
+        date_title = f"{dates[0].strftime('%b')} {dates[0].day}–{dates[1].day}, {dates[0].year}"
+        date_sub = f"{dates[0].strftime('%a %b')} {dates[0].day} &amp; {dates[1].strftime('%a %b')} {dates[1].day}, {dates[0].year}"
+    else:
+        date_title = ", ".join(f"{d.strftime('%b')} {d.day}" for d in dates) + f", {dates[0].year}"
+        date_sub = " &amp; ".join(f"{d.strftime('%a %b')} {d.day}" for d in dates) + f", {dates[0].year}"
 
     css = """
     :root { color-scheme: light; }
@@ -1010,7 +1068,7 @@ def build_report():
     }
     """
 
-    parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>Good ski day? — Jan 19–20, 2027</title>"
+    parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>Good ski day? — {date_title}</title>"
              f"<meta name='viewport' content='width=device-width, initial-scale=1'><style>{css}</style></head><body><div class='wrap'>"]
 
     parts.append("<h1>Will it be a good ski day?</h1>")
@@ -1018,11 +1076,11 @@ def build_report():
         parts.append("<div class='muted'>No runs yet.</div>"
                      "<div class='note'>Run <code>python3 snowcast.py update</code> to fetch a forecast.</div></div></body></html>")
         html = "".join(parts)
-        REPORT.write_text(html)
-        INDEX.write_text(html)
+        for path in out_paths:
+            path.write_text(html)
         return
 
-    parts.append(f"<div class='muted'>Tue Jan 19 &amp; Wed Jan 20, 2027 · Furano · Rusutsu · Kiroro · "
+    parts.append(f"<div class='muted'>{date_sub} · Furano · Rusutsu · Kiroro · "
                  f"updated {run['run_at_jst']}</div>")
 
     any_rr = next(iter(run["resorts"].values()))
@@ -1040,14 +1098,14 @@ def build_report():
         cover_note = ("<b>Heads up:</b> right now only the long-range coarse ensembles (GEM + GFS 0.5°) reach these "
                       "dates, and at three weeks out a single day has almost no forecast skill. ")
     tier_txt = " · ".join(
-        f"<b>{t['label']}</b> ≥{t['fresh'] / 2.54:.1f} in, ≤{t['temp']:.0f}°C, wind ≤{t['wind']:.0f} km/h"
+        f"<b>{t['label']}</b> ≥{t['fresh'] / 2.54:.1f} in, ≤{c_to_f(t['temp']):.0f}°F, wind ≤{t['wind']:.0f} km/h"
         for t in TIERS)
     parts.append(f"<div class='banner'>{cover_note}Ensemble coverage: {' · '.join(reach)}.<br>"
                  f"Needles are <b>calibrated</b>: the raw ensemble frequency is shrunk toward a climatology prior "
                  f"(JMA valley snowfall 1991–2025 ×{ELEV_FACTOR:g} for mid-mountain) and blended by lead-time skill — "
                  f"pure climatology beyond ~16 days, model-dominated inside ~5–7 days.<br>"
                  f"Wind and temperature dials show the raw ensemble spread.<br>"
-                 f"Tiers add to “no rain” (daytime max &lt; +1 °C) and fresh snow in the 24 h to 9 a.m. at mid-mountain: "
+                 f"Tiers add to “no rain” (daytime max &lt; {c_to_f(RAIN_TEMP_C):.0f}°F) and fresh snow in the 24 h to 9 a.m. at mid-mountain: "
                  f"{tier_txt}.</div>")
 
     parts.append("<div class='cards'>")
@@ -1084,11 +1142,12 @@ def build_report():
                              "<div class='dialsub' style='padding:50px 0'>no ensemble in range</div></div>")
             qt = v.get("qt")
             if qt:
+                qtf = {k: c_to_f(qt[k]) for k in qt}
                 parts.append("<div class='dialwrap'><div class='dialtitle'>Temp · 9 a.m. mid-mountain</div>"
-                             + dial_svg(qt["median"], qt["p10"], qt["p25"], qt["p75"], qt["p90"], -25.0, 5.0,
-                                        ac, f"{qt['median']:.0f}°C",
-                                        list(range(-25, 6, 5)), [-20, -10, 0])
-                             + f"<div class='dialsub'>P10–P90 {qt['p10']:.0f} to {qt['p90']:.0f}°C</div></div>")
+                             + dial_svg(qtf["median"], qtf["p10"], qtf["p25"], qtf["p75"], qtf["p90"], -20.0, 40.0,
+                                        ac, f"{qtf['median']:.0f}°F",
+                                        list(range(-20, 41, 10)), [-20, 0, 20, 40])
+                             + f"<div class='dialsub'>P10–P90 {qtf['p10']:.0f} to {qtf['p90']:.0f}°F</div></div>")
             else:
                 parts.append("<div class='dialwrap'><div class='dialtitle'>Temp · 9 a.m. mid-mountain</div>"
                              "<div class='dialsub' style='padding:50px 0'>no ensemble in range</div></div>")
@@ -1114,7 +1173,7 @@ def build_report():
                  "for each ski day.<br>"
                  + "".join(
                      f"• <b>{t['label']}</b> — ≥{t['fresh'] / 2.54:.1f} in ({t['fresh']:.0f} cm) fresh (24 h to 09:00 JST, mid-mountain), "
-                     f"09:00 temp ≤ {t['temp']:.0f}&nbsp;°C, daytime max &lt; +{RAIN_TEMP_C:.0f}&nbsp;°C, "
+                     f"09:00 temp ≤ {c_to_f(t['temp']):.0f}&nbsp;°F, daytime max &lt; {c_to_f(RAIN_TEMP_C):.0f}&nbsp;°F, "
                      f"daytime max summit wind ≤ {t['wind']:.0f} km/h<br>" for t in TIERS)
                  + "Each day row has three dials, each showing a median (needle) and spread "
                  "(shaded P10–P90 wedge, darker inner P25–P75):<br>"
@@ -1123,8 +1182,8 @@ def build_report():
                  "means newly fallen depth in that window — not whether it is untracked, wind-affected or wet.<br>"
                  "• <b>Wind</b> (0–60 km/h) — daytime (09–16) maximum 10 m wind at the summit; lower is better "
                  "(snow stays light, lifts run). Raw ensemble quantiles.<br>"
-                 "• <b>Temp</b> (9 a.m. at mid-mountain, −25 to +5 °C) — colder is drier powder down to about −18 °C, "
-                 "near 0 °C is wet and above +1 °C risks rain. Raw ensemble quantiles.<br>"
+                 "• <b>Temp</b> (−20 to +40 °F, 9 a.m. at mid-mountain) — colder is drier powder down to about 0 °F, "
+                 "near 32 °F is wet and above 34 °F risks rain. Raw ensemble quantiles.<br>"
                  "The earlier composite “quality” dial was just a fixed combination of wind and temp; these two dials "
                  "now show those drivers directly.<br>"
                  "<b>Calibration.</b> Raw ensembles are biased and underdispersed, and at 3 weeks out a specific day has "
@@ -1182,7 +1241,7 @@ def build_report():
     parts.append("<h2>Condition breakdown (raw pooled ensemble)</h2>")
     parts.append("<table><tr><th>resort · day</th><th>Good</th><th>Powder</th><th>Perfect</th>"
                  "<th>≥3 cm</th><th>≥10 cm</th><th>≥20 cm</th>"
-                 "<th>cold ≤-4°</th><th>wind ≤30</th><th>no rain</th>"
+                 "<th>cold ≤25°F</th><th>wind ≤30</th><th>no rain</th>"
                  "<th>med fresh</th><th>P10–P90</th></tr>")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
@@ -1212,8 +1271,11 @@ def build_report():
         v1 = day_view(run, r["id"], SKI_DAYS[0], clim)
         v2 = day_view(run, r["id"], SKI_DAYS[1], clim)
         fmt = lambda d: "/".join(str(d[k]) for k in ("good", "powder", "perfect"))
+        def clim_mean(day):
+            vals = c.get("daily_values", {}).get(str(int(day[-2:])), [])
+            return (mean(vals) / 2.54) if vals else 0.0
         parts.append(f"<tr><td>{r['name']} ({c['station']})</td><td>{c['elev']} m</td>"
-                     f"<td>{c['daily19']['mean'] / 2.54:.1f} in</td><td>{c['daily20']['mean'] / 2.54:.1f} in</td>"
+                     f"<td>{clim_mean(SKI_DAYS[0]):.1f} in</td><td>{clim_mean(SKI_DAYS[1]):.1f} in</td>"
                      f"<td>{fmt(v1['climo_p'])}%</td><td>{fmt(v2['climo_p'])}%</td></tr>")
     parts.append("</table>")
 
@@ -1240,16 +1302,18 @@ def build_report():
     parts.append("</details></div></body></html>")
 
     html = "".join(parts)
-    REPORT.write_text(html)
-    INDEX.write_text(html)
+    for path in out_paths:
+        path.write_text(html)
 
 
 # ---------------------------------------------------------------- cli
 
 def main():
     ap = argparse.ArgumentParser(description="Good / powder / perfect powder chance for Furano, Rusutsu, Kiroro")
-    ap.add_argument("cmd", choices=["update", "report", "climatology", "history"], nargs="?", default="update")
+    ap.add_argument("cmd", choices=["update", "report", "climatology", "history", "preview"], nargs="?", default="update")
     ap.add_argument("--force-climatology", action="store_true")
+    ap.add_argument("--days", help="preview: comma-separated ski days, e.g. 2027-01-04,2027-01-05")
+    ap.add_argument("--out", default=str(ROOT / "preview.html"), help="preview: output html path")
     args = ap.parse_args()
     if args.cmd == "update":
         cmd_update()
@@ -1264,6 +1328,10 @@ def main():
                   f"daily ≥3cm {g.get('3')}%  ≥10cm {g.get('10')}%  ≥20cm {g.get('20')}%")
     elif args.cmd == "history":
         cmd_history()
+    elif args.cmd == "preview":
+        if not args.days:
+            ap.error("preview requires --days YYYY-MM-DD,YYYY-MM-DD")
+        cmd_preview([d.strip() for d in args.days.split(",") if d.strip()], Path(args.out))
 
 
 if __name__ == "__main__":
