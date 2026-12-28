@@ -3,13 +3,23 @@
 **Will it be a good ski day?** — probability needles for Furano, Rusutsu and
 Kiroro on **Tue Jan 19 and Wed Jan 20, 2027**.
 
-## What the needles show
+## What the dials show
 
-Each day row has four dials:
+Each day row has two dials, both running **Bad (left) → Perfect (right)**:
 
-- **Fresh snow** — needle = median fresh snow (24 h to 09:00 JST, mid-mountain);
-  shaded wedge = P10–P90 (darker inner wedge = P25–P75).
-- **Good day / Powder day / Perfect powder** — % chance of each nested tier.
+- **Fresh snow** — needle = calibrated median fresh snow in the 24 h to 09:00 JST
+  at mid-mountain (0–25 cm scale); shaded wedge = P10–P90, darker inner wedge =
+  P25–P75. Bands: Bad <3 cm · Good 3–10 · Powder 10–20 · Perfect 20+.
+- **Quality** — per-member 0–100 score combining temperature and wind:
+  temperature score peaks at −13 °C (dendritic zone) and falls to 0 above
+  +2.5 °C, multiplied by a wind factor (1.0 calm, 0.7 at 30 km/h, 0.22 at
+  50 km/h). Needle = ensemble median, wedge = P10–P90. Bands: Bad <25 ·
+  Poor 25–45 · OK 45–70 · Good 70–90 · Perfect 90+. Uses the raw ensemble
+  distribution (no climatology prior for wind).
+
+The caption under each row is the ensemble median 9 a.m. temperature and summit
+wind. Each card footer also shows the calibrated chance of at least one
+**Good day / Powder day / Perfect powder** across the two days:
 
 | tier | fresh snow | 09:00 temp (mid) | daytime max temp (mid) | daytime max wind (summit) |
 |---|---|---|---|---|
