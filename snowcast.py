@@ -52,7 +52,7 @@ INDEX = ROOT / "index.html"
 SCHEMA = 3
 TRIP_DAYS = ["2027-01-19", "2027-01-20"]
 _today_jst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
-_range_start = max(dt.date(2027, 1, 1), _today_jst + dt.timedelta(days=1))
+_range_start = max(dt.date(2026, 12, 1), _today_jst + dt.timedelta(days=1))
 _range_end = min(dt.date(2027, 1, 31), _today_jst + dt.timedelta(days=34))
 if _range_end < _range_start:
     _range_start = _range_end = _today_jst
@@ -567,12 +567,12 @@ def parse_jma_jan(html, synop=False):
     return out
 
 
-def jma_station_year(station, year):
+def jma_station_year(station, year, month=1):
     synop = len(station["block_no"]) >= 5
     page = "daily_s1.php" if synop else "daily_a1.php"
     url = ("https://www.data.jma.go.jp/stats/etrn/view/" + page + "?"
            f"prec_no={station['prec_no']}&block_no={station['block_no']}"
-           f"&year={year}&month=1&day=&view=p1")
+           f"&year={year}&month={month}&day=&view=p1")
     return parse_jma_jan(http_get_text(url), synop=synop)
 
 
@@ -580,20 +580,28 @@ def build_climatology(force=False):
     if CLIMATO.exists() and not force:
         return json.loads(CLIMATO.read_text())
     cache = json.loads(JMA_CACHE.read_text()) if JMA_CACHE.exists() else {}
-    cache = {k: {int(day): v for day, v in days.items()} for k, days in cache.items()}
+    # normalise keys: old entries lack month -> January; day keys -> int
+    migrated = {}
+    for k, days in cache.items():
+        parts = k.split("_")
+        if len(parts) == 3:
+            k = k + "_01"
+        migrated[k] = {int(day): v for day, v in days.items()}
+    cache = migrated
     jobs = []
     for r in RESORTS:
         st = r["jma"]
         for y in CLIMATO_YEARS:
-            key = f"{st['prec_no']}_{st['block_no']}_{y}"
-            if key not in cache:
-                jobs.append((key, st, y))
+            for month in (12, 1):
+                key = f"{st['prec_no']}_{st['block_no']}_{y}_{month:02d}"
+                if key not in cache:
+                    jobs.append((key, st, y, month))
     if jobs:
-        print(f"fetching JMA daily data for {len(jobs)} station-years ...", file=sys.stderr)
+        print(f"fetching JMA daily data for {len(jobs)} station-months ...", file=sys.stderr)
         def work(job):
-            key, st, y = job
+            key, st, y, month = job
             try:
-                return key, jma_station_year(st, y)
+                return key, jma_station_year(st, y, month)
             except Exception as e:  # noqa: BLE001
                 print(f"  warn: {key}: {e}", file=sys.stderr)
                 return key, None
@@ -608,7 +616,7 @@ def build_climatology(force=False):
         st = r["jma"]
         sums, d19s, d20s, deeps = [], [], [], []
         for y in CLIMATO_YEARS:
-            days = cache.get(f"{st['prec_no']}_{st['block_no']}_{y}", {})
+            days = cache.get(f"{st['prec_no']}_{st['block_no']}_{y}_01", {})
             a, b = days.get(19, {}), days.get(20, {})
             if a.get("snowfall") is None or b.get("snowfall") is None:
                 continue
@@ -619,16 +627,17 @@ def build_climatology(force=False):
                 deeps.append(b["depth"])
         s = sorted(sums)
         n = len(s)
-        daily = d19s + d20s
+        daily = d19s + d20s or [0.0]
         daily_values = {}
-        for dom in range(1, 32):
-            vals = []
-            for y in CLIMATO_YEARS:
-                rec = cache.get(f"{st['prec_no']}_{st['block_no']}_{y}", {}).get(dom, {})
-                if rec.get("snowfall") is not None:
-                    vals.append(rec["snowfall"])
-            if vals:
-                daily_values[str(dom)] = vals
+        for month in (12, 1):
+            for dom in range(1, 32):
+                vals = []
+                for y in CLIMATO_YEARS:
+                    rec = cache.get(f"{st['prec_no']}_{st['block_no']}_{y}_{month:02d}", {}).get(dom, {})
+                    if rec.get("snowfall") is not None:
+                        vals.append(rec["snowfall"])
+                if vals:
+                    daily_values[f"{month:02d}-{dom:02d}"] = vals
         out[r["id"]] = {
             "station": st["name"],
             "elev": st["elev"],
@@ -650,7 +659,7 @@ def build_climatology(force=False):
 
 
 def clim_from_cache_for_days(days):
-    """Climatology dict for arbitrary January target days, straight from the JMA cache."""
+    """Climatology dict for arbitrary target days, straight from the JMA cache (Dec/Jan)."""
     cache = json.loads(JMA_CACHE.read_text()) if JMA_CACHE.exists() else {}
     cache = {k: {int(day): v for day, v in d.items()} for k, d in cache.items()}
     out = {}
@@ -659,14 +668,13 @@ def clim_from_cache_for_days(days):
         dv = {}
         for day in days:
             dd = dt.date.fromisoformat(day)
-            if dd.month != 1:
-                raise SystemExit("preview climatology cache only covers January")
             vals = []
             for y in CLIMATO_YEARS:
-                rec = cache.get(f"{st['prec_no']}_{st['block_no']}_{y}", {}).get(dd.day, {})
+                key = f"{st['prec_no']}_{st['block_no']}_{y}_{dd.month:02d}"
+                rec = cache.get(key, {}).get(dd.day, {})
                 if rec.get("snowfall") is not None:
                     vals.append(rec["snowfall"])
-            dv[str(dd.day)] = vals
+            dv[day[5:]] = vals
         out[r["id"]] = {"station": st["name"], "elev": st["elev"], "daily_values": dv}
     return out
 
@@ -688,7 +696,7 @@ def skill_weight(lead):
 
 def climo_day_values(clim_r, day):
     """JMA valley daily snowfall values for that calendar day, scaled to mid-mountain."""
-    key = str(int(day[-2:]))
+    key = day[5:]  # MM-DD
     vals = clim_r.get("daily_values", {}).get(key, [])
     return sorted(v * ELEV_FACTOR for v in vals)
 
@@ -1009,8 +1017,11 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
     dates = [dt.date.fromisoformat(d) for d in SKI_DAYS]
     if len(dates) == 1:
         date_title = f"{dates[0].strftime('%b')} {dates[0].day}, {dates[0].year}"
-    else:
+    elif dates[0].year == dates[-1].year:
         date_title = f"{dates[0].strftime('%b')} {dates[0].day}–{dates[-1].strftime('%b')} {dates[-1].day}, {dates[0].year}"
+    else:
+        date_title = (f"{dates[0].strftime('%b')} {dates[0].day}, {dates[0].year} – "
+                      f"{dates[-1].strftime('%b')} {dates[-1].day}, {dates[-1].year}")
     default_start = FOCUS_DAYS[0]
     default_stop = FOCUS_DAYS[-1]
     min_date, max_date = SKI_DAYS[0], SKI_DAYS[-1]

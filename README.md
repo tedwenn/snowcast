@@ -2,7 +2,8 @@
 
 **Will it be a good ski day?** — probability dials for **Furano, Rusutsu,
 Kiroro and Niseko**, with a start/stop date picker (defaults to the trip,
-Jan 19–20, 2027; shows every day in between).
+Jan 19–20, 2027; shows every day in between — currently the available window is
+**Dec 29, 2026 – Jan 31, 2027**).
 
 ## What the dials show
 
@@ -50,9 +51,9 @@ Open-Meteo ensemble API — ECMWF IFS (51), ECMWF AIFS (51), GEFS 0.5° (31,
 35-day range), ICON (40), GEM (21, 36-day range). Fields: `snowfall` and
 `temperature_2m` at mid-mountain, `wind_speed_10m` at summit (gusts aren't
 published for GEM/ICON, so sustained wind is used for consistency). Requests are
-trimmed via `start_date`/`end_date` to the available January window
-(Jan 1–31 intersect tomorrow … +34 days), and the page renders every day in it;
-the date inputs just filter the rows.
+trimmed via `start_date`/`end_date` to the available window (Dec 1–Jan 31
+intersect tomorrow … +34 days), and the page renders every day in it; the date
+inputs just filter the rows.
 
 | model | horizon | first covers Jan 19–20 |
 |---|---|---|
@@ -61,9 +62,10 @@ the date inputs just filter the rows.
 | ECMWF IFS / AIFS | ~15 days | ~Jan 7 |
 | ICON | ~7.5 days | ~Jan 14 |
 
-Climatology: JMA daily records (nearest station per resort: Furano 174 m,
-Kimobetsu 264 m for Rusutsu, Akaigawa 145 m for Kiroro, Kutchan 176 m for
-Niseko), 1991–2025, cached in `data/jma_jan_daily.json`.
+Climatology: JMA daily records for **December and January** (nearest station per
+resort: Furano 174 m, Kimobetsu 264 m for Rusutsu, Akaigawa 145 m for Kiroro,
+Kutchan 176 m for Niseko), 1991–2025, cached in `data/jma_jan_daily.json`
+(month-tagged keys so Dec and Jan days don't collide).
 
 ## Usage
 
