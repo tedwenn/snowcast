@@ -5,17 +5,20 @@ Kiroro on **Tue Jan 19 and Wed Jan 20, 2027**.
 
 ## What the dials show
 
-Each day row has two dials, both running **Bad (left) → Perfect (right)**:
+Each day row has two dials:
 
-- **Fresh snow** — needle = calibrated median fresh snow in the 24 h to 09:00 JST
-  at mid-mountain (0–25 cm scale); shaded wedge = P10–P90, darker inner wedge =
-  P25–P75. Bands: Bad <3 cm · Good 3–10 · Powder 10–20 · Perfect 20+.
-- **Quality** — per-member 0–100 score combining temperature and wind:
-  temperature score peaks at −13 °C (dendritic zone) and falls to 0 above
-  +2.5 °C, multiplied by a wind factor (1.0 calm, 0.7 at 30 km/h, 0.22 at
-  50 km/h). Needle = ensemble median, wedge = P10–P90. Bands: Bad <25 ·
-  Poor 25–45 · OK 45–70 · Good 70–90 · Perfect 90+. Uses the raw ensemble
-  distribution (no climatology prior for wind).
+- **Fresh snow · 24 h to 9 a.m.** — numeric 0–10 in dial (no category labels).
+  Needle = calibrated median modelled snowfall in the 24 h ending 09:00 JST at
+  mid-mountain (previous 10 a.m. through 9 a.m. — previous afternoon +
+  overnight); shaded wedge = P10–P90, darker inner wedge = P25–P75. "Fresh"
+  means newly fallen depth in that window, not whether it is untracked/packed.
+- **Quality · temp × wind** — per-member 0–100 score combining temperature and
+  wind, shown Bad → Perfect: temperature score peaks at −13 °C (dendritic
+  growth zone) and falls to 0 above +2.5 °C, multiplied by a wind factor
+  (1.0 calm, 0.7 at 30 km/h, 0.22 at 50 km/h). Needle = ensemble median,
+  wedge = P10–P90. Bands: Bad <25 · Poor 25–45 · OK 45–70 · Good 70–90 ·
+  Perfect 90+. Crude proxy — no humidity, sun, visibility or snowpack layers —
+  and uses the raw ensemble distribution (no climatology prior for wind).
 
 The caption under each row is the ensemble median 9 a.m. temperature and summit
 wind. Each card footer also shows the calibrated chance of at least one
@@ -23,9 +26,9 @@ wind. Each card footer also shows the calibrated chance of at least one
 
 | tier | fresh snow | 09:00 temp (mid) | daytime max temp (mid) | daytime max wind (summit) |
 |---|---|---|---|---|
-| **Good day** | ≥ 3 cm | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
-| **Powder day** | ≥ 10 cm | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
-| **Perfect powder** | ≥ 20 cm | ≤ -8 °C | < +1 °C | ≤ 25 km/h |
+| **Good day** | ≥ 1.2 in (3 cm) | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
+| **Powder day** | ≥ 3.9 in (10 cm) | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
+| **Perfect powder** | ≥ 7.9 in (20 cm) | ≤ -8 °C | < +1 °C | ≤ 25 km/h |
 
 ## Calibration (why 0% isn't zero)
 

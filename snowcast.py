@@ -62,7 +62,7 @@ ENSEMBLE_PRIOR_MEMBERS = 4.0  # pseudo-members anchoring the ensemble probabilit
 
 # fresh-snow dial bands (cm, 0-25 scale) and quality dial bands (score 0-100)
 FRESH_BANDS = [("Bad", 0, 3), ("Good", 3, 10), ("Powder", 10, 20), ("Perfect", 20, 25)]
-DIAL_MAX_FRESH = 25.0
+DIAL_MAX_FRESH_IN = 10.0  # 25.4 cm
 DIAL_MAX_QUALITY = 100.0
 QUALITY_BANDS = [("Bad", 0, 25), ("Poor", 25, 45), ("OK", 45, 70), ("Good", 70, 90), ("Perfect", 90, 100)]
 # quality score curves: temp score (best ~ -13 C dendritic zone, 0 above +2.5 C) x wind factor
@@ -493,7 +493,7 @@ def print_summary(run):
             qq = v.get("qq")
             qtxt = (f" · quality {qq['median']:.0f} ({band_label(qq['median'], QUALITY_BANDS)}, "
                     f"P10–P90 {qq['p10']:.0f}–{qq['p90']:.0f})") if qq else ""
-            print(f"      fresh median {q['median']:.0f} cm (P10–P90 {q['p10']:.0f}–{q['p90']:.0f})" + qtxt
+            print(f"      fresh median {q['median'] / 2.54:.1f} in (P10–P90 {q['p10'] / 2.54:.1f}–{q['p90'] / 2.54:.1f})" + qtxt
                   + (f" · {v['median_temp']:.0f}°C · wind {v['median_wind']:.0f} km/h" if v['median_temp'] is not None else " · climatology only"))
         ev = either_view(run, r["id"], clim)
         print(f"  either day: good {ev['p']['good']}% · powder {ev['p']['powder']}% · perfect {ev['p']['perfect']}%")
@@ -759,8 +759,10 @@ def either_view(run, resort_id, clim):
 
 # ---------------------------------------------------------------- report
 
-def dial_svg(median, p10, p25, p75, p90, max_val, bands, accent, big_text, width=300, height=206):
-    """Large semicircular dial: needle = median, wedge = P10–P90 (inner P25–P75), category labels on the arc."""
+def dial_svg(median, p10, p25, p75, p90, max_val, accent, big_text, bands=None, tick_step=None,
+             width=300, height=206):
+    """Semicircular dial: needle = median, wedge = P10–P90 (inner P25–P75).
+    Either categorical `bands` (labels on the arc) or numeric `tick_step` (numeric labels)."""
     cx, cy, r = width / 2, 132, 90
 
     def pt_val(v, radius):
@@ -779,12 +781,25 @@ def dial_svg(median, p10, p25, p75, p90, max_val, bands, accent, big_text, width
     parts.append(f'<path d="M {fmt(*left)} A {r} {r} 0 0 1 {fmt(*right)}" fill="none" '
                  f'stroke="#e2e8f0" stroke-width="{sw}" stroke-linecap="round"/>')
 
-    # category boundary ticks
-    for _, _, b1 in bands[:-1]:
-        x1, y1 = pt_val(b1, r - 6)
-        x2, y2 = pt_val(b1, r + 5)
-        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-                     f'stroke="#cbd5e1" stroke-width="1.3"/>')
+    if bands:
+        for _, _, b1 in bands[:-1]:
+            x1, y1 = pt_val(b1, r - 6)
+            x2, y2 = pt_val(b1, r + 5)
+            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                         f'stroke="#cbd5e1" stroke-width="1.3"/>')
+    elif tick_step:
+        v = 0.0
+        minor = tick_step / 2.0
+        while v <= max_val + 1e-6:
+            x1, y1 = pt_val(v, r - 5)
+            x2, y2 = pt_val(v, r + 4)
+            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                         f'stroke="#cbd5e1" stroke-width="1.2"/>')
+            if abs(v / tick_step - round(v / tick_step)) < 1e-6:
+                lx, ly = pt_val(v, r + 16)
+                parts.append(f'<text x="{lx:.1f}" y="{ly + 3:.1f}" text-anchor="middle" font-size="9.5" '
+                             f'fill="#64748b">{v:.0f}</text>')
+            v += minor
 
     def sector(lo, hi):
         lo = max(0.0, min(max_val, lo))
@@ -802,7 +817,6 @@ def dial_svg(median, p10, p25, p75, p90, max_val, bands, accent, big_text, width
     if sec:
         parts.append(f'<path d="{sec}" fill="{accent}" opacity="0.30"/>')
 
-    # needle at median
     tx, ty = pt_val(median, r - 10)
     bx, by = pt_val(median, -9)
     parts.append(f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
@@ -810,15 +824,15 @@ def dial_svg(median, p10, p25, p75, p90, max_val, bands, accent, big_text, width
     parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.8" fill="#0f172a"/>')
     parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="1.8" fill="#fff"/>')
 
-    # category labels around the arc (active band highlighted)
-    med_band = band_label(median, bands)
-    for label, b0, b1 in bands:
-        lx, ly = pt_val((b0 + b1) / 2.0, r + 17)
-        active = label == med_band
-        fill = accent if active else "#94a3b8"
-        weight = "700" if active else "500"
-        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" font-size="9.5" '
-                     f'font-weight="{weight}" fill="{fill}">{label}</text>')
+    if bands:
+        med_band = band_label(median, bands)
+        for label, b0, b1 in bands:
+            lx, ly = pt_val((b0 + b1) / 2.0, r + 17)
+            active = label == med_band
+            fill = accent if active else "#94a3b8"
+            weight = "700" if active else "500"
+            parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" font-size="9.5" '
+                         f'font-weight="{weight}" fill="{fill}">{label}</text>')
 
     parts.append(f'<text x="{cx:.1f}" y="{cy + 46:.1f}" text-anchor="middle" font-size="27" '
                  f'font-weight="700" fill="#0f172a" style="font-variant-numeric: tabular-nums">{big_text}</text>')
@@ -1019,7 +1033,7 @@ def build_report():
         cover_note = ("<b>Heads up:</b> right now only the long-range coarse ensembles (GEM + GFS 0.5°) reach these "
                       "dates, and at three weeks out a single day has almost no forecast skill. ")
     tier_txt = " · ".join(
-        f"<b>{t['label']}</b> ≥{t['fresh']:.0f} cm, ≤{t['temp']:.0f}°C, wind ≤{t['wind']:.0f} km/h"
+        f"<b>{t['label']}</b> ≥{t['fresh'] / 2.54:.1f} in, ≤{t['temp']:.0f}°C, wind ≤{t['wind']:.0f} km/h"
         for t in TIERS)
     parts.append(f"<div class='banner'>{cover_note}Ensemble coverage: {' · '.join(reach)}.<br>"
                  f"Needles are <b>calibrated</b>: the raw ensemble frequency is shrunk toward a climatology prior "
@@ -1044,19 +1058,20 @@ def build_report():
             d = dt.date.fromisoformat(day)
             parts.append("<div class='dayrow'>")
             parts.append(f"<div class='dayname'>{d.strftime('%a')}<span>{d.strftime('%b')} {d.day}</span></div>")
-            parts.append("<div class='dialwrap'><div class='dialtitle'>Fresh snow</div>"
-                         + dial_svg(q["median"], q["p10"], q["p25"], q["p75"], q["p90"], DIAL_MAX_FRESH,
-                                    FRESH_BANDS, ac, f"{q['median']:.0f} cm")
-                         + f"<div class='dialsub'>P10–P90 {q['p10']:.0f}–{q['p90']:.0f} cm</div></div>")
+            qin = {k: q[k] / 2.54 for k in q}
+            parts.append("<div class='dialwrap'><div class='dialtitle'>Fresh snow · 24 h to 9 a.m.</div>"
+                         + dial_svg(qin["median"], qin["p10"], qin["p25"], qin["p75"], qin["p90"], DIAL_MAX_FRESH_IN,
+                                    ac, f"{qin['median']:.1f} in", tick_step=2.0)
+                         + f"<div class='dialsub'>P10–P90 {qin['p10']:.1f}–{qin['p90']:.1f} in</div></div>")
             qq = v.get("qq")
             if qq:
                 qual_cat = band_label(qq["median"], QUALITY_BANDS)
-                parts.append("<div class='dialwrap'><div class='dialtitle'>Quality</div>"
+                parts.append("<div class='dialwrap'><div class='dialtitle'>Quality · temp × wind</div>"
                              + dial_svg(qq["median"], qq["p10"], qq["p25"], qq["p75"], qq["p90"], DIAL_MAX_QUALITY,
-                                        QUALITY_BANDS, ac, qual_cat)
+                                        ac, qual_cat, bands=QUALITY_BANDS)
                              + f"<div class='dialsub'>score {qq['median']:.0f} · P10–P90 {qq['p10']:.0f}–{qq['p90']:.0f}</div></div>")
             else:
-                parts.append("<div class='dialwrap'><div class='dialtitle'>Quality</div>"
+                parts.append("<div class='dialwrap'><div class='dialtitle'>Quality · temp × wind</div>"
                              "<div class='dialsub' style='padding:50px 0'>no ensemble in range</div></div>")
             if v["median_temp"] is not None:
                 cap = (f"{v['median_temp']:.0f}°C at 9 a.m. · summit wind {v['median_wind']:.0f} km/h"
@@ -1084,16 +1099,20 @@ def build_report():
     parts.append("<div class='note'>Each ensemble member (a perturbed forecast run) is scored against three nested tiers "
                  "for each ski day.<br>"
                  + "".join(
-                     f"• <b>{t['label']}</b> — ≥{t['fresh']:.0f} cm fresh (24 h to 09:00 JST, mid-mountain), "
+                     f"• <b>{t['label']}</b> — ≥{t['fresh'] / 2.54:.1f} in ({t['fresh']:.0f} cm) fresh (24 h to 09:00 JST, mid-mountain), "
                      f"09:00 temp ≤ {t['temp']:.0f}&nbsp;°C, daytime max &lt; +{RAIN_TEMP_C:.0f}&nbsp;°C, "
                      f"daytime max summit wind ≤ {t['wind']:.0f} km/h<br>" for t in TIERS)
-                 + "Each day row has two dials, both running from <b>Bad</b> (left) to <b>Perfect</b> (right):<br>"
-                 "• <b>Fresh snow</b> — needle = calibrated median fresh snow (cm); shaded wedge = P10–P90 range "
-                 "(darker inner wedge = P25–P75). Bands: Bad &lt;3 cm, Good 3–10, Powder 10–20, Perfect 20+ (dial 0–25 cm).<br>"
-                 "• <b>Quality</b> — per-member 0–100 score from temperature (dry-light snow peaks near −13&nbsp;°C; "
-                 "zero above +2.5&nbsp;°C) × wind factor (1.0 calm, 0.7 at 30 km/h, 0.22 at 50 km/h); needle = ensemble "
-                 "median, wedge = P10–P90. Bands: Bad &lt;25, Poor 25–45, OK 45–70, Good 70–90, Perfect 90+. "
-                 "This dial uses the raw ensemble distribution (no climatology prior for wind).<br>"
+                 + "Each day row has two dials:<br>"
+                 "• <b>Fresh snow</b> (0–10 in scale, numbers only) — needle = calibrated median modelled snowfall "
+                 "in the <b>24 h ending 09:00 JST</b> at mid-mountain (previous 10 a.m. through 9 a.m., i.e. previous "
+                 "afternoon + overnight); shaded wedge = P10–P90 range (darker inner wedge = P25–P75). “Fresh” here "
+                 "means newly fallen depth in that window — it does not tell you whether it is untracked, wind-affected "
+                 "or wet; that is what the quality dial is for.<br>"
+                 "• <b>Quality</b> (Bad → Perfect) — per-member 0–100 score from temperature (dry-light powder peaks near "
+                 "−13&nbsp;°C; zero above +2.5&nbsp;°C) × wind factor (1.0 calm, 0.7 at 30 km/h, 0.22 at 50 km/h); "
+                 "needle = ensemble median, wedge = P10–P90. Bands: Bad &lt;25, Poor 25–45, OK 45–70, Good 70–90, "
+                 "Perfect 90+. It is a crude proxy (no humidity, sun, visibility or snowpack layers) and uses the raw "
+                 "ensemble distribution (no climatology prior for wind).<br>"
                  "The caption is the ensemble median 9 a.m. temperature and summit wind. The card footer and the "
                  "calibration table show the calibrated chance of each tier (good / powder / perfect).<br><br>"
                  "<b>Calibration.</b> Raw ensembles are biased and underdispersed, and at 3 weeks out a specific day has "
@@ -1124,7 +1143,7 @@ def build_report():
                 def cell(d):
                     if not d.get("n"):
                         return "–", "–"
-                    return (f"{d['median_fresh']:.0f} cm",
+                    return (f"{d['median_fresh'] / 2.54:.1f} in",
                             f"{d['p_good']}/{d['p_powder']}/{d['p_perfect']}%")
                 f1, g1 = cell(d1)
                 f2, g2 = cell(d2)
@@ -1164,7 +1183,8 @@ def build_report():
                          f"<td>{p['p_good']}%</td><td>{p['p_powder']}%</td><td>{p['p_perfect']}%</td>"
                          f"<td>{p['p_snow3']}%</td><td>{p['p_snow10']}%</td><td>{p['p_snow20']}%</td>"
                          f"<td>{p['p_cold']}%</td><td>{p['p_calm']}%</td><td>{p['p_no_rain']}%</td>"
-                         f"<td>{p['median_fresh']:.0f} cm</td><td>{p['p10_fresh']:.0f}–{p['p90_fresh']:.0f} cm</td>"
+                         f"<td>{p['median_fresh'] / 2.54:.1f} in</td>"
+                         f"<td>{p['p10_fresh'] / 2.54:.1f}–{p['p90_fresh'] / 2.54:.1f} in</td>"
                          f"<td>{p.get('median_quality', 0):.0f}</td>"
                          f"<td>{p.get('quality_p10', 0):.0f}–{p.get('quality_p90', 0):.0f}</td></tr>")
     parts.append("</table>")
@@ -1183,7 +1203,7 @@ def build_report():
         v2 = day_view(run, r["id"], SKI_DAYS[1], clim)
         fmt = lambda d: "/".join(str(d[k]) for k in ("good", "powder", "perfect"))
         parts.append(f"<tr><td>{r['name']} ({c['station']})</td><td>{c['elev']} m</td>"
-                     f"<td>{c['daily19']['mean']:.0f} cm</td><td>{c['daily20']['mean']:.0f} cm</td>"
+                     f"<td>{c['daily19']['mean'] / 2.54:.1f} in</td><td>{c['daily20']['mean'] / 2.54:.1f} in</td>"
                      f"<td>{fmt(v1['climo_p'])}%</td><td>{fmt(v2['climo_p'])}%</td></tr>")
     parts.append("</table>")
 
