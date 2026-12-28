@@ -1,0 +1,41 @@
+name: Update snowcast
+
+on:
+  schedule:
+    # 23:00 UTC = 08:00 JST — refreshed before the Japanese ski day starts
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch ensembles and rebuild report
+        run: python3 snowcast.py update
+
+      - name: Commit updated forecast
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data report.html index.html
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "snowcast: update $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
