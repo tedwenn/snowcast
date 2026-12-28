@@ -5,23 +5,20 @@ Kiroro on **Tue Jan 19 and Wed Jan 20, 2027**.
 
 ## What the dials show
 
-Each day row has two dials:
+Each day row has **three numeric dials**, each with a median needle and a
+probabilistic spread (shaded P10–P90 wedge, darker inner P25–P75):
 
-- **Fresh snow · 24 h to 9 a.m.** — numeric 0–10 in dial (no category labels).
-  Needle = calibrated median modelled snowfall in the 24 h ending 09:00 JST at
-  mid-mountain (previous 10 a.m. through 9 a.m. — previous afternoon +
-  overnight); shaded wedge = P10–P90, darker inner wedge = P25–P75. "Fresh"
-  means newly fallen depth in that window, not whether it is untracked/packed.
-- **Quality · temp × wind** — per-member 0–100 score combining temperature and
-  wind, shown Bad → Perfect: temperature score peaks at −13 °C (dendritic
-  growth zone) and falls to 0 above +2.5 °C, multiplied by a wind factor
-  (1.0 calm, 0.7 at 30 km/h, 0.22 at 50 km/h). Needle = ensemble median,
-  wedge = P10–P90. Bands: Bad <25 · Poor 25–45 · OK 45–70 · Good 70–90 ·
-  Perfect 90+. Crude proxy — no humidity, sun, visibility or snowpack layers —
-  and uses the raw ensemble distribution (no climatology prior for wind).
+- **Fresh snow · 24 h to 9 a.m.** — 0–10 in scale. Calibrated modelled snowfall
+  in the 24 h ending 09:00 JST at mid-mountain (previous 10 a.m. through 9 a.m.
+  — previous afternoon + overnight). "Fresh" = newly fallen depth in that
+  window, not whether it's untracked/packed.
+- **Wind · summit daytime max** — 0–60 km/h scale. Daytime (09–16) maximum
+  10 m wind at the summit; lower is better (snow stays light, lifts run).
+- **Temp · 9 a.m. mid-mountain** — −25 to +5 °C scale. Colder is drier powder
+  down to about −18 °C; near 0 °C is wet; above +1 °C risks rain.
 
-The caption under each row is the ensemble median 9 a.m. temperature and summit
-wind. Each card footer also shows the calibrated chance of at least one
+Wind and temp show raw ensemble quantiles; fresh snow is calibrated (below).
+Each card footer also shows the calibrated chance of at least one
 **Good day / Powder day / Perfect powder** across the two days:
 
 | tier | fresh snow | 09:00 temp (mid) | daytime max temp (mid) | daytime max wind (summit) |
