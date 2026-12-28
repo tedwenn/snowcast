@@ -1,69 +1,80 @@
 # snowcast
 
-Probabilistic snowfall forecast for Furano, Rusutsu and Kiroro over a fixed
-target window (**Jan 19–20, 2027, JST** — 48 h fresh snow at mid-mountain).
+**Will it be a good ski day?** — a simple probability needle for Furano,
+Rusutsu and Kiroro on **Tue Jan 19 and Wed Jan 20, 2027**.
 
-It pulls multi-model ensemble forecasts from the [Open-Meteo ensemble API](https://open-meteo.com/en/docs/ensemble-api)
-(ECMWF IFS, ECMWF AIFS, GFS, ICON, GEM), turns each ensemble member into a
-48 h snowfall total, and reports the distribution (median, P10–P90, chance of
-≥5/10/20/30 cm, powder-day chance). Each run is appended to
-`data/history.jsonl` so you can watch the forecast converge as the target gets
-closer. A JMA AMeDAS climatology baseline (1991–2025, nearest valley station)
-is shown next to the model numbers for context.
+For each ski day, every ensemble member counts as a **good ski day** when all of
+these hold:
+
+- **≥ 10 cm fresh snow** in the 24 h ending 09:00 JST at mid-mountain
+- **morning temp ≤ -4 °C** at mid-mountain (dry snow, not wet/rain)
+- **daytime max temp < +1 °C** at mid-mountain (09–16 JST; no rain)
+- **daytime max 10 m wind ≤ 30 km/h** at the summit (09–16 JST; lifts running,
+  snow not scoured)
+
+The needle is the % of ensemble members that meet all four. Under each needle
+are the middle member's fresh snow, 9 a.m. temperature and summit wind. Each
+resort card also shows the chance of at least one good day across the two days.
+
+Data: Open-Meteo ensemble API — ECMWF IFS (51), ECMWF AIFS (51), GFS (31),
+ICON (40), GEM (21). Fields: `snowfall` + `temperature_2m` at mid-mountain,
+`wind_speed_10m` at the summit. (Gusts are not published for GEM/ICON, so wind
+uses sustained 10 m wind for consistency across models.) A JMA AMeDAS
+climatology (1991–2025, valley stations) is included in the report's details
+section for context.
 
 ## Usage
 
 ```bash
-python3 snowcast.py update      # fetch ensembles, append a run, rebuild report.html
-python3 snowcast.py history     # run-over-run convergence table in the terminal
-python3 snowcast.py report      # rebuild report.html from the latest run
+python3 snowcast.py update      # fetch ensembles, append a run, rebuild report.html + index.html
+python3 snowcast.py history     # run-over-run good-day % table in the terminal
+python3 snowcast.py report      # rebuild the report from the latest snapshot
 python3 snowcast.py climatology # rebuild JMA baseline (cached in data/)
 ```
 
-Open `report.html` in a browser for the dashboard.
+Open `report.html` (or `index.html`) in a browser.
 
-## Refresh on GitHub
-
-The repo is served on GitHub Pages from `main` (root → `index.html`). To refresh
-the forecast manually, trigger the workflow from the Actions tab (**Update
-snowcast** → *Run workflow*), or:
-
-```bash
-git commit -am 'local update' && git push   # after running snowcast.py update locally
-gh workflow run update.yml -R tedwenn/snowcast
-```
-
-The workflow runs `python3 snowcast.py update`, commits `data/`, `report.html`
-and `index.html`, and Pages redeploys automatically. There is no schedule.
-
-## What to expect as Jan 19–20 approaches
-
-Ensembles have different horizons, so coverage grows over time:
+## Coverage as Jan 19–20 gets closer
 
 | model | horizon | first covers Jan 19–20 |
 |---|---|---|
-| GEM | 25 days | now (long-range, coarse — rough prior only) |
+| GEM | 25 days | now (coarse, long-range — rough prior only) |
 | ECMWF IFS / AIFS | ~15 days | ~Jan 7 |
 | GFS | 10 days | ~Jan 11 |
 | ICON | ~7.5 days | ~Jan 14 |
 
-A model is only counted for the pooled distribution when all 48 target hours
-are non-null for a member. The spread (P10–P90) naturally narrows as lead time
-shrinks — that's the "coalescing".
+A model is counted only when a member has complete data for the whole ski-day
+window (overnight + daytime). Day-specific forecast skill fades past ~10 days
+(NOAA: ~90% at 5 days, ~80% at 7, ~50% at 10) — treat the needle as a trend
+until ~Jan 13–16.
+
+## Hosting / refresh
+
+- Repo: https://github.com/tedwenn/snowcast (public)
+- Site: https://tedwenn.github.io/snowcast/ (GitHub Pages from `main` root →
+  `index.html`)
+- **Manual refresh only** (no schedule): Actions tab → *Update snowcast* →
+  *Run workflow*, or `gh workflow run update.yml -R tedwenn/snowcast`. The
+  workflow runs `python3 snowcast.py update` and commits `data/`, `report.html`
+  and `index.html`; Pages redeploys automatically.
+- If updating locally: `git pull` first, then `python3 snowcast.py update`,
+  `git commit -am 'update' && git push`.
 
 ## Files
 
-- `snowcast.py` — everything (stdlib only; no pip installs)
-- `data/history.jsonl` — one JSON snapshot per run
-- `data/jma_climatology.json` — baseline stats from JMA daily records
-- `data/jma_jan_daily.json` — cache of fetched JMA January tables
-- `report.html` — generated dashboard
+- `snowcast.py` — everything (stdlib only)
+- `data/history.jsonl` — one v2 JSON snapshot per run
+- `data/jma_climatology.json`, `data/jma_jan_daily.json` — JMA baseline + cache
+- `report.html` / `index.html` — generated needle report
 
 ## Caveats
 
-- Ensemble snowfall is model precipitation partitioned to snow; it is not
-  calibrated to resort snow-stake measurements. Use it for relative
-  probabilities and trends, not exact centimetres.
-- GEM's 25-day forecast is coarse and currently the only one reaching Jan 19–20;
-  treat today's numbers as a rough prior until ECMWF joins (~Jan 7).
-- JMA baseline numbers are valley gauges (145–264 m); slopes typically get more.
+- Ensemble snowfall is model precipitation partitioned to snow, on a coarse
+  grid — it is not calibrated to resort snow-stake measurements, and Hokkaido
+  orographic enhancement is often under-represented. Use probabilities for
+  comparison and trends, not exact cm.
+- The "good day" thresholds are deliberately simple and opinionated; edit the
+  constants at the top of `snowcast.py` to taste.
+- Resort-reported base depth and open lifts/terrain are not auto-fetched — check
+  the resort dashboards for those (SnowJapan, Kiroro dashboard, Rusutsu snow
+  report).
