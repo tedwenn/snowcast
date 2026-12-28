@@ -7,8 +7,11 @@ Jan 19–20, 2027; shows every day in between — currently the available window
 
 ## What the dials show
 
-Each day row has **three numeric dials**, each with a median needle and a
-probabilistic spread (shaded P10–P90 wedge, darker inner P25–P75):
+The page is a matrix: **dates are columns (left → right)** and **resorts are
+rows (stacked top → bottom)**, so for any day you can read each resort's three
+measurements directly above/below the others. Each cell has **three numeric
+dials**, each with a median needle and a probabilistic spread (shaded P10–P90
+wedge, darker inner P25–P75):
 
 - **Fresh snow · 24 h to 9 a.m.** — 0–10 in scale. Calibrated modelled snowfall
   in the 24 h ending 09:00 JST at mid-mountain (previous 10 a.m. through 9 a.m.

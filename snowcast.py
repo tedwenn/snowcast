@@ -886,6 +886,65 @@ def dial_svg(median, p10, p25, p75, p90, min_val, max_val, accent, big_text, tic
     return "".join(parts)
 
 
+def dial_svg_compact(median, p10, p25, p75, p90, min_val, max_val, accent, big_text,
+                     tick_values, label_values, label_fmt="{:.0f}", width=150, height=118):
+    """Compact numeric dial for the resort × date matrix."""
+    cx, cy, r = width / 2, 66, 50
+    span = max_val - min_val
+
+    def pt_val(v, radius):
+        frac = max(0.0, min(1.0, (v - min_val) / span))
+        theta = math.radians(180.0 - 180.0 * frac)
+        return cx + radius * math.cos(theta), cy - radius * math.sin(theta)
+
+    def fmt(x, y):
+        return f"{x:.1f} {y:.1f}"
+
+    left, right = pt_val(min_val, r), pt_val(max_val, r)
+    sw = 6.5
+    parts = [f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
+             f'style="width:100%;max-width:160px;height:auto;display:block;margin:0 auto" role="img" '
+             f'aria-label="{big_text}">']
+    parts.append(f'<path d="M {fmt(*left)} A {r} {r} 0 0 1 {fmt(*right)}" fill="none" '
+                 f'stroke="#e2e8f0" stroke-width="{sw}" stroke-linecap="round"/>')
+    for v in tick_values:
+        x1, y1 = pt_val(v, r - 4)
+        x2, y2 = pt_val(v, r + 3)
+        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                     f'stroke="#cbd5e1" stroke-width="1"/>')
+    for v in label_values:
+        lx, ly = pt_val(v, r + 11)
+        parts.append(f'<text x="{lx:.1f}" y="{ly + 2.5:.1f}" text-anchor="middle" font-size="6.8" '
+                     f'fill="#64748b">{label_fmt.format(v)}</text>')
+
+    def sector(lo, hi):
+        lo = max(min_val, min(max_val, lo))
+        hi = max(min_val, min(max_val, hi))
+        if hi <= lo:
+            return None
+        x1, y1 = pt_val(lo, r)
+        x2, y2 = pt_val(hi, r)
+        return f"M {cx:.1f} {cy:.1f} L {fmt(x1, y1)} A {r} {r} 0 0 1 {fmt(x2, y2)} Z"
+
+    sec = sector(p10, p90)
+    if sec:
+        parts.append(f'<path d="{sec}" fill="{accent}" opacity="0.17"/>')
+    sec = sector(p25, p75)
+    if sec:
+        parts.append(f'<path d="{sec}" fill="{accent}" opacity="0.30"/>')
+
+    tx, ty = pt_val(median, r - 7)
+    bx, by = pt_val(median, -7)
+    parts.append(f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
+                 f'stroke="#0f172a" stroke-width="1.9" stroke-linecap="round"/>')
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.4" fill="#0f172a"/>')
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="1.2" fill="#fff"/>')
+    parts.append(f'<text x="{cx:.1f}" y="{cy + 31:.1f}" text-anchor="middle" font-size="13.5" '
+                 f'font-weight="700" fill="#0f172a" style="font-variant-numeric: tabular-nums">{big_text}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def needle_svg(p, accent, width=180, height=126):
     """Small semicircular probability needle: 0% left, 50% top, 100% right."""
     cx, cy, r = width / 2, 74, 53
@@ -1031,7 +1090,7 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
     * { box-sizing: border-box; }
     body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
            color: #0f172a; background: #f8fafc; }
-    .wrap { max-width: 940px; margin: 0 auto; padding: 34px 20px 60px; }
+    .wrap { max-width: 1240px; margin: 0 auto; padding: 34px 20px 60px; }
     h1 { font-size: 30px; letter-spacing: -0.02em; margin: 0 0 4px; }
     h2 { font-size: 17px; margin: 34px 0 10px; }
     h3 { font-size: 14px; margin: 18px 0 8px; font-weight: 600; }
@@ -1059,6 +1118,33 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
     .dialtitle { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: #475569; font-weight: 650; margin-bottom: 2px; }
     .dialsub { font-size: 11px; color: #64748b; margin-top: -2px; line-height: 1.3; }
     .daycaption { grid-column: 1 / -1; font-size: 11.5px; color: #64748b; text-align: center; margin-top: -4px; }
+    .matrix-wrap { overflow-x: auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
+                   box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+    table.matrix { width: 100%; border-collapse: separate; border-spacing: 0; margin: 0; font-size: 12px; }
+    table.matrix th, table.matrix td { border-bottom: 1px solid #eef2f7; padding: 10px 8px; text-align: center;
+                                       vertical-align: top; }
+    table.matrix tbody tr:last-child th, table.matrix tbody tr:last-child td { border-bottom: 0; }
+    table.matrix thead th { vertical-align: bottom; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; }
+    table.matrix .corner { text-align: left; width: 108px; min-width: 108px; color: #94a3b8; font-size: 9.5px;
+                           text-transform: uppercase; letter-spacing: .08em; font-weight: 600;
+                           position: sticky; left: 0; background: #fff; z-index: 2; }
+    table.matrix th.datecol { min-width: 330px; }
+    .dh-dow { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #64748b; font-weight: 650; }
+    .dh-date { font-size: 16px; font-weight: 650; color: #0f172a; margin: 1px 0; }
+    .dh-lead { font-size: 10.5px; color: #94a3b8; }
+    table.matrix th.resortcell { text-align: left; white-space: normal; width: 108px; min-width: 108px;
+                                 position: sticky; left: 0; background: #fff; z-index: 1;
+                                 border-right: 1px solid #f1f5f9; }
+    .resortname { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+    .resort-sub { font-size: 9.5px; color: #94a3b8; line-height: 1.35; margin-top: 2px; }
+    table.matrix td.cell { min-width: 330px; border-left: 1px solid #f1f5f9; }
+    .minirow { display: flex; gap: 2px; align-items: flex-start; justify-content: center; }
+    .mini { flex: 1 1 0; min-width: 0; text-align: center; }
+    .minilabel { font-size: 8px; letter-spacing: .09em; text-transform: uppercase; color: #64748b; font-weight: 650;
+                 margin-bottom: 1px; }
+    .minisub { font-size: 9px; color: #64748b; margin-top: -2px; line-height: 1.2; white-space: nowrap; }
+    .tiersline { font-size: 10.5px; color: #475569; margin-top: 5px; padding-top: 5px; border-top: 1px dashed #eef2f7;
+                 white-space: nowrap; }
     details { margin-top: 30px; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 18px; }
     summary { cursor: pointer; font-weight: 600; font-size: 13.5px; color: #334155; }
     table { border-collapse: collapse; width: 100%; font-size: 11.5px; margin-top: 8px; }
@@ -1107,63 +1193,61 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
                  f"Tiers add to “no rain” (daytime max &lt; {c_to_f(RAIN_TEMP_C):.0f}°F) and fresh snow in the 24 h to "
                  f"9 a.m. at mid-mountain: {tier_txt}.</div>")
 
-    parts.append("<div class='cards'>")
+    parts.append("<div class='matrix-wrap'><table class='matrix'><thead><tr>"
+                 "<th class='corner'>Resort</th>")
+    for day in SKI_DAYS:
+        d = dt.date.fromisoformat(day)
+        hide = "" if day in FOCUS_DAYS else " style='display:none'"
+        v0 = day_view(run, RESORTS[0]["id"], day, clim)
+        parts.append(f"<th class='datecol' data-date='{day}'{hide}>"
+                     f"<div class='dh-dow'>{d.strftime('%a')}</div>"
+                     f"<div class='dh-date'>{d.strftime('%b')} {d.day}</div>"
+                     f"<div class='dh-lead'>lead {v0['lead']}d</div></th>")
+    parts.append("</tr></thead><tbody>")
     for r in RESORTS:
-        rr = run["resorts"][r["id"]]
         ac = ACCENTS[r["id"]]
-        parts.append(f"<div class='card' data-resort='{r['id']}'>")
-        parts.append(f"<div class='cardhead'><div class='resort'>{r['name']}</div>"
-                     f"<span class='pill'>mid {r['mid']} m · summit {r['top']} m</span></div>")
+        parts.append("<tr>")
+        parts.append(f"<th class='resortcell'><div class='resortname'>{r['name']}</div>"
+                     f"<div class='resort-sub'>mid {r['mid']} m<br>summit {r['top']} m</div></th>")
         for day in SKI_DAYS:
             v = day_view(run, r["id"], day, clim)
             q = v["q"]
-            d = dt.date.fromisoformat(day)
-            hide = "" if day in FOCUS_DAYS else " style='display:none'"
-            parts.append(f"<div class='dayrow' data-date='{day}'{hide}>")
-            parts.append(f"<div class='dayname'>{d.strftime('%a')}<span>{d.strftime('%b')} {d.day}</span></div>")
             qin = {k: q[k] / 2.54 for k in q}
-            parts.append("<div class='dialwrap'><div class='dialtitle'>Fresh snow · 24 h to 9 a.m.</div>"
-                         + dial_svg(qin["median"], qin["p10"], qin["p25"], qin["p75"], qin["p90"], 0.0, DIAL_MAX_FRESH_IN,
-                                    ac, f"{qin['median']:.1f} in",
-                                    list(range(0, 11)), [0, 2, 4, 6, 8, 10])
-                         + f"<div class='dialsub'>P10–P90 {qin['p10']:.1f}–{qin['p90']:.1f} in</div></div>")
+            hide = "" if day in FOCUS_DAYS else " style='display:none'"
+            parts.append(f"<td class='cell' data-date='{day}'{hide}>")
+            parts.append("<div class='minirow'>")
+            parts.append("<div class='mini'><div class='minilabel'>Snow</div>"
+                         + dial_svg_compact(qin["median"], qin["p10"], qin["p25"], qin["p75"], qin["p90"],
+                                            0.0, DIAL_MAX_FRESH_IN, ac, f"{qin['median']:.1f} in",
+                                            list(range(0, 11, 2)), [0, 2, 4, 6, 8, 10])
+                         + f"<div class='minisub'>{qin['p10']:.1f}–{qin['p90']:.1f} in</div></div>")
             qw = v.get("qw")
             if qw:
-                parts.append("<div class='dialwrap'><div class='dialtitle'>Wind · summit daytime max</div>"
-                             + dial_svg(qw["median"], qw["p10"], qw["p25"], qw["p75"], qw["p90"], 0.0, 60.0,
-                                        ac, f"{qw['median']:.0f} km/h",
-                                        list(range(0, 61, 10)), [0, 20, 40, 60])
-                             + f"<div class='dialsub'>P10–P90 {qw['p10']:.0f}–{qw['p90']:.0f} km/h</div></div>")
+                parts.append("<div class='mini'><div class='minilabel'>Wind</div>"
+                             + dial_svg_compact(qw["median"], qw["p10"], qw["p25"], qw["p75"], qw["p90"],
+                                                0.0, 60.0, ac, f"{qw['median']:.0f} km/h",
+                                                list(range(0, 61, 10)), [0, 20, 40, 60])
+                             + f"<div class='minisub'>{qw['p10']:.0f}–{qw['p90']:.0f} km/h</div></div>")
             else:
-                parts.append("<div class='dialwrap'><div class='dialtitle'>Wind · summit daytime max</div>"
-                             "<div class='dialsub' style='padding:50px 0'>no ensemble in range</div></div>")
+                parts.append("<div class='mini'><div class='minilabel'>Wind</div>"
+                             "<div class='minisub' style='padding:30px 0'>–</div></div>")
             qt = v.get("qt")
             if qt:
                 qtf = {k: c_to_f(qt[k]) for k in qt}
-                parts.append("<div class='dialwrap'><div class='dialtitle'>Temp · 9 a.m. mid-mountain</div>"
-                             + dial_svg(qtf["median"], qtf["p10"], qtf["p25"], qtf["p75"], qtf["p90"], -20.0, 40.0,
-                                        ac, f"{qtf['median']:.0f}°F",
-                                        list(range(-20, 41, 10)), [-20, 0, 20, 40])
-                             + f"<div class='dialsub'>P10–P90 {qtf['p10']:.0f} to {qtf['p90']:.0f}°F</div></div>")
+                parts.append("<div class='mini'><div class='minilabel'>Temp</div>"
+                             + dial_svg_compact(qtf["median"], qtf["p10"], qtf["p25"], qtf["p75"], qtf["p90"],
+                                                -20.0, 40.0, ac, f"{qtf['median']:.0f}°F",
+                                                list(range(-20, 41, 10)), [-20, 0, 20, 40])
+                             + f"<div class='minisub'>{qtf['p10']:.0f}–{qtf['p90']:.0f}°F</div></div>")
             else:
-                parts.append("<div class='dialwrap'><div class='dialtitle'>Temp · 9 a.m. mid-mountain</div>"
-                             "<div class='dialsub' style='padding:50px 0'>no ensemble in range</div></div>")
-            parts.append(f"<div class='daycaption'>lead {v['lead']}d · Good {v['p']['good']}% · "
-                         f"Powder {v['p']['powder']}% · Perfect {v['p']['perfect']}%</div>")
+                parts.append("<div class='mini'><div class='minilabel'>Temp</div>"
+                             "<div class='minisub' style='padding:30px 0'>–</div></div>")
             parts.append("</div>")
-
-        n_max = max((day_view(run, r["id"], d, clim)["n"] for d in SKI_DAYS), default=0)
-        mod_labels = []
-        for model in MODELS:
-            if any(rr["days"][d]["models"].get(model["id"], {}).get("n") for d in SKI_DAYS):
-                mod_labels.append(model["label"])
-        if n_max:
-            parts.append(f"<div class='muted' style='margin-top:8px'>up to {n_max} ensemble members per day · "
-                         f"{', '.join(mod_labels)}</div>")
-        else:
-            parts.append("<div class='muted' style='margin-top:8px'>No ensemble in range — climatology prior</div>")
-        parts.append("</div>")
-    parts.append("</div>")
+            parts.append(f"<div class='tiersline'>Good <b>{v['p']['good']}%</b> · "
+                         f"Powder <b>{v['p']['powder']}%</b> · Perfect <b>{v['p']['perfect']}%</b></div>")
+            parts.append("</td>")
+        parts.append("</tr>")
+    parts.append("</tbody></table></div>")
 
     # details
     parts.append("<details><summary>What's behind the needles</summary>")
@@ -1280,8 +1364,8 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
       var start = document.getElementById('range-start');
       var stop = document.getElementById('range-stop');
       var note = document.getElementById('range-note');
-      var rows = Array.prototype.slice.call(document.querySelectorAll('.dayrow[data-date]'));
-      var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
+      var heads = Array.prototype.slice.call(document.querySelectorAll('.datecol[data-date]'));
+      var cells = Array.prototype.slice.call(document.querySelectorAll('.cell[data-date]'));
       var resorts = __NRESORTS__;
       var minDate = start.min, maxDate = start.max;
       var dateRe = /^\\d{4}-\\d{2}-\\d{2}$/;
@@ -1318,16 +1402,14 @@ def build_report(run=None, hist=None, clim=None, out_paths=None):
         start.value = r[0];
         stop.value = r[1];
         var visible = 0;
-        rows.forEach(function (row) {
-          var show = row.getAttribute('data-date') >= r[0] && row.getAttribute('data-date') <= r[1];
-          row.style.display = show ? '' : 'none';
-          if (show) visible += 1;
+        heads.forEach(function (h) {
+          var show = h.getAttribute('data-date') >= r[0] && h.getAttribute('data-date') <= r[1];
+          h.style.display = show ? '' : 'none';
         });
-        cards.forEach(function (c) {
-          var has = Array.prototype.slice.call(c.querySelectorAll('.dayrow[data-date]')).some(function (row) {
-            return row.style.display !== 'none';
-          });
-          c.style.display = has ? '' : 'none';
+        cells.forEach(function (c) {
+          var show = c.getAttribute('data-date') >= r[0] && c.getAttribute('data-date') <= r[1];
+          c.style.display = show ? '' : 'none';
+          if (show) visible += 1;
         });
         var days = Math.round(visible / resorts);
         note.textContent = 'showing ' + days + ' day' + (days === 1 ? '' : 's');
