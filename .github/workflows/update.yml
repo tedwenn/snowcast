@@ -1,18 +1,13 @@
 name: Update snowcast
 
 on:
-  schedule:
-    # 23:00 UTC = 08:00 JST — refreshed before the Japanese ski day starts
-    - cron: "0 23 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: update
   cancel-in-progress: false
 
 jobs:

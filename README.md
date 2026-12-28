@@ -22,6 +22,20 @@ python3 snowcast.py climatology # rebuild JMA baseline (cached in data/)
 
 Open `report.html` in a browser for the dashboard.
 
+## Refresh on GitHub
+
+The repo is served on GitHub Pages from `main` (root → `index.html`). To refresh
+the forecast manually, trigger the workflow from the Actions tab (**Update
+snowcast** → *Run workflow*), or:
+
+```bash
+git commit -am 'local update' && git push   # after running snowcast.py update locally
+gh workflow run update.yml -R tedwenn/snowcast
+```
+
+The workflow runs `python3 snowcast.py update`, commits `data/`, `report.html`
+and `index.html`, and Pages redeploys automatically. There is no schedule.
+
 ## What to expect as Jan 19–20 approaches
 
 Ensembles have different horizons, so coverage grows over time:
