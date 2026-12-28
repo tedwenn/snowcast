@@ -12,9 +12,17 @@ against three nested tiers:
 | **Powder day** | ≥ 10 cm | ≤ -4 °C | < +1 °C | ≤ 30 km/h |
 | **Perfect powder** | ≥ 20 cm | ≤ -8 °C | < +1 °C | ≤ 25 km/h |
 
-The needle is the % of ensemble members that pass. Under each day are the middle
-member's fresh snow, 9 a.m. temperature and summit wind. Each resort card also
-shows the chance of at least one good / powder / perfect day across the two days.
+Each day row has four dials:
+
+- **Fresh snow** — needle = median member's fresh snow (0–20 cm scale, clamped);
+  shaded wedge = the P10–P90 range (darker inner wedge = P25–P75). This is the
+  spread of what the ensemble thinks will fall.
+- **Good / Powder / Perfect powder** — the % of ensemble members that pass the
+  tier's tests.
+
+A caption under each row gives the median member's 9 a.m. temperature and summit
+wind. Each resort card also shows the chance of at least one good / powder /
+perfect day across the two days.
 
 Data: Open-Meteo ensemble API — ECMWF IFS (51), ECMWF AIFS (51), GFS (31),
 ICON (40), GEM (21). Fields: `snowfall` + `temperature_2m` at mid-mountain,

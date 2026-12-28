@@ -282,6 +282,8 @@ def aggregate_day(rows):
         "p_calm": round(100.0 * sum(1 for r in rows if r["calm"]) / n),
         "median_fresh": round(pct(fresh_sorted, 50), 1),
         "p10_fresh": round(pct(fresh_sorted, 10), 1),
+        "p25_fresh": round(pct(fresh_sorted, 25), 1),
+        "p75_fresh": round(pct(fresh_sorted, 75), 1),
         "p90_fresh": round(pct(fresh_sorted, 90), 1),
         "mean_fresh": round(mean(fresh_sorted), 1),
         "median_temp": round(pct(sorted(r["temp_morning"] for r in rows), 50), 1),
@@ -633,6 +635,66 @@ def needle_svg(p, accent, width=180, height=126):
     return "".join(parts)
 
 
+def range_needle_svg(median, p10, p25, p75, p90, accent, max_cm=20.0, width=180, height=126):
+    """Fresh-snow dial: needle = median, shaded wedge = P10–P90 (inner P25–P75)."""
+    cx, cy, r = width / 2, 74, 53
+
+    def pt_val(v, radius):
+        frac = max(0.0, min(1.0, v / max_cm))
+        theta = math.radians(180.0 - 180.0 * frac)
+        return cx + radius * math.cos(theta), cy - radius * math.sin(theta)
+
+    def fmt(x, y):
+        return f"{x:.1f} {y:.1f}"
+
+    left, right = pt_val(0, r), pt_val(max_cm, r)
+    sw = 8.5
+    parts = [f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
+             f'style="width:100%;max-width:190px;height:auto;display:block;margin:0 auto" '
+             f'role="img" aria-label="fresh snow median {median:.0f} cm, P10–P90 {p10:.0f}–{p90:.0f} cm">']
+    parts.append(f'<path d="M {fmt(*left)} A {r} {r} 0 0 1 {fmt(*right)}" fill="none" '
+                 f'stroke="#e2e8f0" stroke-width="{sw}" stroke-linecap="round"/>')
+
+    # P10–P90 outer wedge, P25–P75 inner wedge
+    def sector(v1, v2):
+        lo, hi = max(0.0, min(max_cm, v1)), max(0.0, min(max_cm, v2))
+        x1, y1 = pt_val(lo, r)
+        x2, y2 = pt_val(hi, r)
+        return f"M {cx:.1f} {cy:.1f} L {fmt(x1, y1)} A {r} {r} 0 0 1 {fmt(x2, y2)} Z"
+
+    if min(p90, max_cm) > max(p10, 0):
+        parts.append(f'<path d="{sector(p10, p90)}" fill="{accent}" opacity="0.18"/>')
+    if min(p75, max_cm) > max(p25, 0):
+        parts.append(f'<path d="{sector(p25, p75)}" fill="{accent}" opacity="0.32"/>')
+
+    # ticks every 5 cm, labels at 0 / 10 / 20
+    v = 0.0
+    while v <= max_cm + 0.01:
+        if v not in (0, max_cm):
+            x1, y1 = pt_val(v, r - 5)
+            x2, y2 = pt_val(v, r + 4)
+            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                         f'stroke="#cbd5e1" stroke-width="1.2"/>')
+        if v % 10 == 0:
+            lx, ly = pt_val(v, r + 14)
+            anchor = "start" if v == 0 else ("end" if v >= max_cm else "middle")
+            parts.append(f'<text x="{lx:.1f}" y="{ly + 3:.1f}" font-size="8.5" fill="#94a3b8" '
+                         f'text-anchor="{anchor}">{v:.0f}</text>')
+        v += 5
+
+    # needle at median
+    tx, ty = pt_val(median, r - 8)
+    bx, by = pt_val(median, -7)
+    parts.append(f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
+                 f'stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>')
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.2" fill="#0f172a"/>')
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="1.5" fill="#fff"/>')
+    parts.append(f'<text x="{cx:.1f}" y="{cy + 34:.1f}" text-anchor="middle" font-size="23" '
+                 f'font-weight="700" fill="#0f172a" style="font-variant-numeric: tabular-nums">{median:.0f} cm</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def model_join_date(run, m):
     h = m.get("horizon_hours")
     if not h:
@@ -668,14 +730,15 @@ def build_report():
     .resort { font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
     .pill { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px;
             background: #f1f5f9; color: #475569; }
-    .dayrow { display: grid; grid-template-columns: 70px repeat(3, 1fr) 140px; align-items: center;
-              gap: 10px; padding: 10px 0 6px; border-top: 1px solid #f1f5f9; }
+    .dayrow { display: grid; grid-template-columns: 52px repeat(4, 1fr); align-items: center;
+              gap: 8px; padding: 12px 0 4px; border-top: 1px solid #f1f5f9; }
     .dayrow:first-of-type { border-top: 0; }
     .dayname { font-size: 12px; font-weight: 650; color: #334155; letter-spacing: .04em; text-transform: uppercase; }
     .dayname span { display: block; font-size: 11px; font-weight: 500; color: #94a3b8; letter-spacing: 0; text-transform: none; }
     .tier { text-align: center; }
-    .tierlabel { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: #64748b; font-weight: 650; }
-    .daydetail { font-size: 11.5px; color: #64748b; line-height: 1.5; }
+    .tierlabel { font-size: 9.5px; letter-spacing: .07em; text-transform: uppercase; color: #64748b; font-weight: 650; }
+    .rangesub { font-size: 10px; color: #94a3b8; margin-top: -3px; line-height: 1.2; }
+    .daycaption { grid-column: 1 / -1; font-size: 11.5px; color: #64748b; text-align: center; margin-top: -3px; }
     .eitherrow { display: flex; flex-wrap: wrap; gap: 14px; align-items: baseline; margin-top: 6px;
                  padding-top: 10px; border-top: 1px solid #eef2f7; font-size: 12.5px; }
     .eitherstat b { font-size: 14px; }
@@ -688,9 +751,9 @@ def build_report():
     th:first-child, td:first-child { text-align: left; white-space: nowrap; }
     .note { padding: 10px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff;
             font-size: 12.5px; color: #475569; margin-top: 12px; }
-    @media (max-width: 700px) {
-      .dayrow { grid-template-columns: 62px repeat(3, 1fr); }
-      .daydetail { grid-column: 1 / -1; padding-left: 72px; }
+    @media (max-width: 760px) {
+      .dayrow { grid-template-columns: 46px 1fr 1fr; row-gap: 6px; }
+      .daycaption { margin-top: 2px; }
     }
     """
 
@@ -745,11 +808,14 @@ def build_report():
             parts.append("<div class='dayrow'>")
             parts.append(f"<div class='dayname'>{d.strftime('%a')}<span>{d.strftime('%b')} {d.day}</span></div>")
             if p:
+                parts.append("<div class='tier'><div class='tierlabel'>Fresh snow</div>"
+                             f"{range_needle_svg(p['median_fresh'], p['p10_fresh'], p['p25_fresh'], p['p75_fresh'], p['p90_fresh'], ac)}"
+                             f"<div class='rangesub'>P10–P90 {p['p10_fresh']:.0f}–{p['p90_fresh']:.0f} cm</div></div>")
                 for tier in TIERS:
                     parts.append(f"<div class='tier'><div class='tierlabel'>{tier['label']}</div>"
                                  f"{needle_svg(p['p_' + tier['id']], ac)}</div>")
-                parts.append(f"<div class='daydetail'>med <b>{p['median_fresh']:.0f} cm</b> fresh<br>"
-                             f"{p['median_temp']:.0f}°C · wind {p['median_wind']:.0f} km/h</div>")
+                parts.append(f"<div class='daycaption'>{p['median_temp']:.0f}°C at 9 a.m. · "
+                             f"summit wind {p['median_wind']:.0f} km/h</div>")
             else:
                 parts.append("<div class='tier' style='grid-column: 2 / -1; text-align:left'>"
                              "<span class='muted'>out of range</span></div>")
@@ -774,7 +840,10 @@ def build_report():
                      f"• <b>{t['label']}</b> — ≥{t['fresh']:.0f} cm fresh (24 h to 09:00 JST, mid-mountain), "
                      f"09:00 temp ≤ {t['temp']:.0f}&nbsp;°C, daytime max &lt; +{RAIN_TEMP_C:.0f}&nbsp;°C, "
                      f"daytime max summit wind ≤ {t['wind']:.0f} km/h<br>" for t in TIERS)
-                 + "Under each day are the middle member's fresh snow, 9 a.m. temperature and summit wind. "
+                 + "On each day row, the <b>fresh snow</b> dial shows the spread: needle = median member, "
+                 "shaded wedge = P10–P90 range (darker inner wedge = P25–P75). The three probability dials give the "
+                 "% of members meeting each tier. The caption under the row is the median member's 9 a.m. temperature "
+                 "and summit wind. "
                  "Day-specific forecast skill fades past ~10 days (NOAA: ~90% at 5 days, ~80% at 7, ~50% at 10) — "
                  "treat the needles as a trend until about Jan 13–16.</div>")
 
