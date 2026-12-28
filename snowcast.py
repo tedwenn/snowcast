@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-snowcast — probability of a good ski day for Furano / Rusutsu / Kiroro.
+snowcast — three probability needles (good day / powder day / perfect powder)
+for Furano, Rusutsu and Kiroro on Tue Jan 19 and Wed Jan 20, 2027 (JST).
 
-Target: Tue Jan 19 and Wed Jan 20, 2027 (JST). For each ski day, an ensemble
-member counts as a "good day" if:
-  * >= 10 cm fresh snow in the 24 h ending 09:00 JST at mid-mountain
-  * morning temperature at mid-mountain <= -4 C (dry snow, not wet/rain)
-  * daytime max temperature at mid-mountain < +1 C (no rain)
-  * daytime max 10 m wind at the summit <= 30 km/h (lifts running, snow not scoured)
+For each ski day, every ensemble member is scored against three nested tiers:
 
-Fresh snow comes from the ensemble `snowfall` field at mid-mountain, temperature
-from `temperature_2m` at mid-mountain, and wind from `wind_speed_10m` at the
-summit (gusts are not available for all models). Everything comes from the Open-Meteo ensemble API (ECMWF IFS/AIFS, GFS,
-ICON, GEM). Each run appends a snapshot to data/history.jsonl and rebuilds
-report.html / index.html in the style of a simple probability needle.
+  Good day         >=  3 cm fresh in the 24 h to 09:00 JST at mid-mountain,
+                    09:00 temp <= -4 C, daytime max < +1 C, summit wind <= 30 km/h
+  Powder day       same, but >= 10 cm fresh
+  Perfect powder   >= 20 cm fresh, 09:00 temp <= -8 C, daytime max < +1 C,
+                    summit wind <= 25 km/h
+
+The needle for a tier is the % of ensemble members that meet it. Fresh snow is
+the ensemble `snowfall` field at mid-mountain, temperature is `temperature_2m`
+at mid-mountain, and wind is `wind_speed_10m` at the summit (gusts are not
+published for GEM/ICON). All from the Open-Meteo ensemble API (ECMWF IFS/AIFS,
+GFS, ICON, GEM). Each run appends a snapshot to data/history.jsonl and rebuilds
+report.html / index.html.
 
 Usage:
     python3 snowcast.py update      # fetch ensembles, append history, rebuild report
@@ -46,11 +49,15 @@ INDEX = ROOT / "index.html"
 
 # ---------------------------------------------------------------- config
 
+SCHEMA = 3
 SKI_DAYS = ["2027-01-19", "2027-01-20"]
-FRESH_THRESHOLD_CM = 10.0     # fresh snow in 24 h to 09:00 JST
-COLD_TEMP_C = -4.0            # morning temp at mid-mountain
-RAIN_TEMP_C = 1.0             # daytime max temp at mid-mountain
-WIND_LIMIT_KMH = 30.0         # daytime max 10 m wind at summit (sustained, km/h)
+RAIN_TEMP_C = 1.0  # daytime max temp at mid-mountain must stay below this
+
+TIERS = [
+    {"id": "good", "label": "Good day", "fresh": 3.0, "temp": -4.0, "wind": 30.0},
+    {"id": "powder", "label": "Powder day", "fresh": 10.0, "temp": -4.0, "wind": 30.0},
+    {"id": "perfect", "label": "Perfect powder", "fresh": 20.0, "temp": -8.0, "wind": 25.0},
+]
 
 RESORTS = [
     {
@@ -104,7 +111,7 @@ def http_get_json(url, timeout=180, tries=5):
     last = None
     for attempt in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "snowcast/2.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "snowcast/3.0"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
@@ -130,6 +137,7 @@ def http_get_text(url, timeout=60, tries=3):
                 return r.read().decode("utf-8", "replace")
         except Exception as e:  # noqa: BLE001
             last = e
+            time.sleep(1)
     raise RuntimeError(f"GET failed: {url}: {last}")
 
 
@@ -154,9 +162,8 @@ def dist_stats(vals):
     if not vals:
         return None
     s = sorted(vals)
-    n = len(s)
     return {
-        "n": n,
+        "n": len(s),
         "mean": round(mean(s), 1),
         "median": round(pct(s, 50), 1),
         "p10": round(pct(s, 10), 1),
@@ -222,25 +229,24 @@ def day_windows(times):
 
 
 def summarise_member(snow_arr, temp_arr, wind_arr, wins):
-    """Per-day metrics for one ensemble member. Returns {day: {...}} or None pieces."""
+    """Per-day metrics for one ensemble member; None if any needed hour is missing."""
     out = {}
     for day, w in wins.items():
         if len(w["fresh"]) != 24 or w["morning"] is None or len(w["daytime"]) != 8:
             return None
         fvals = [snow_arr[i] for i in w["fresh"]]
         dvals = [temp_arr[i] for i in w["daytime"]]
-        gvals = [wind_arr[i] for i in w["daytime"]]
-        if any(v is None for v in fvals + dvals + gvals) or temp_arr[w["morning"]] is None:
+        wvals = [wind_arr[i] for i in w["daytime"]]
+        if any(v is None for v in fvals + dvals + wvals) or temp_arr[w["morning"]] is None:
             return None
         fresh = sum(float(v) for v in fvals)
         mtemp = float(temp_arr[w["morning"]])
         dmax = max(float(v) for v in dvals)
-        wmax = max(float(v) for v in gvals)
-        cold = mtemp <= COLD_TEMP_C
+        wmax = max(float(v) for v in wvals)
+        cold = mtemp <= -4.0
         no_rain = dmax < RAIN_TEMP_C
-        calm = wmax <= WIND_LIMIT_KMH
-        good = (fresh >= FRESH_THRESHOLD_CM) and cold and no_rain and calm
-        out[day] = {
+        calm = wmax <= 30.0
+        row = {
             "fresh": round(fresh, 1),
             "temp_morning": round(mtemp, 1),
             "temp_max": round(dmax, 1),
@@ -248,8 +254,15 @@ def summarise_member(snow_arr, temp_arr, wind_arr, wins):
             "cold": cold,
             "no_rain": no_rain,
             "calm": calm,
-            "good": good,
         }
+        for tier in TIERS:
+            row[tier["id"]] = (
+                fresh >= tier["fresh"]
+                and mtemp <= tier["temp"]
+                and no_rain
+                and wmax <= tier["wind"]
+            )
+        out[day] = row
     return out
 
 
@@ -257,24 +270,28 @@ def aggregate_day(rows):
     n = len(rows)
     if n == 0:
         return None
-    fresh = [r["fresh"] for r in rows]
-    return {
+    fresh_sorted = sorted(r["fresh"] for r in rows)
+    out = {
         "n": n,
-        "p_good": round(100.0 * sum(1 for r in rows if r["good"]) / n),
-        "p_snow10": round(100.0 * sum(1 for r in rows if r["fresh"] >= FRESH_THRESHOLD_CM) / n),
+        "p_snow3": round(100.0 * sum(1 for r in rows if r["fresh"] >= 3.0) / n),
         "p_snow5": round(100.0 * sum(1 for r in rows if r["fresh"] >= 5.0) / n),
+        "p_snow10": round(100.0 * sum(1 for r in rows if r["fresh"] >= 10.0) / n),
         "p_snow20": round(100.0 * sum(1 for r in rows if r["fresh"] >= 20.0) / n),
         "p_cold": round(100.0 * sum(1 for r in rows if r["cold"]) / n),
         "p_no_rain": round(100.0 * sum(1 for r in rows if r["no_rain"]) / n),
         "p_calm": round(100.0 * sum(1 for r in rows if r["calm"]) / n),
-        "median_fresh": round(pct(sorted(fresh), 50), 1),
-        "p10_fresh": round(pct(sorted(fresh), 10), 1),
-        "p90_fresh": round(pct(sorted(fresh), 90), 1),
-        "mean_fresh": round(mean(fresh), 1),
+        "median_fresh": round(pct(fresh_sorted, 50), 1),
+        "p10_fresh": round(pct(fresh_sorted, 10), 1),
+        "p90_fresh": round(pct(fresh_sorted, 90), 1),
+        "mean_fresh": round(mean(fresh_sorted), 1),
         "median_temp": round(pct(sorted(r["temp_morning"] for r in rows), 50), 1),
         "median_temp_max": round(pct(sorted(r["temp_max"] for r in rows), 50), 1),
         "median_wind": round(pct(sorted(r["wind_max"] for r in rows), 50), 0),
     }
+    for tier in TIERS:
+        tid = tier["id"]
+        out[f"p_{tid}"] = round(100.0 * sum(1 for r in rows if r[tid]) / n)
+    return out
 
 
 def summarise_resort(resort, mid_d, top_d):
@@ -283,7 +300,6 @@ def summarise_resort(resort, mid_d, top_d):
     times = mid_h["time"]
     wins = day_windows(times)
 
-    # each model -> member rows per day
     model_rows = {}   # model_id -> {day: [row, ...]}
     model_meta = {}
     for model in MODELS:
@@ -294,16 +310,14 @@ def summarise_resort(resort, mid_d, top_d):
         if not snow:
             continue
 
-        # horizon from the snowfall field
         last_valid = None
-        for keys in [snow]:
-            for i in range(len(times) - 1, -1, -1):
-                if any(mid_h[k][i] is not None for k in keys.values()):
-                    last_valid = times[i]
-                    break
-        start = dt.datetime.fromisoformat(times[0])
+        for i in range(len(times) - 1, -1, -1):
+            if any(mid_h[k][i] is not None for k in snow.values()):
+                last_valid = times[i]
+                break
         h_hours = None
         if last_valid:
+            start = dt.datetime.fromisoformat(times[0])
             h_hours = int((dt.datetime.fromisoformat(last_valid) - start).total_seconds() // 3600)
 
         ids = sorted(set(snow) & set(temp) & set(wind))
@@ -337,12 +351,11 @@ def summarise_resort(resort, mid_d, top_d):
                 st["label"] = model["label"]
                 models_day[mid_] = st
             else:
-                meta = model_meta.get(mid_, {})
                 models_day[mid_] = {"label": model["label"], "n": 0, "in_range": False}
         days_out[day] = {"pooled": aggregate_day(rows_all), "models": models_day}
 
-    # either-day probability (needs both days for a member)
-    either_rows = []
+    # either-day probabilities, per tier
+    either_counts = {t["id"]: [0, 0] for t in TIERS}
     either_by_model = {}
     for model in MODELS:
         mid_ = model["id"]
@@ -351,18 +364,28 @@ def summarise_resort(resort, mid_d, top_d):
         n = min(len(r1), len(r2))
         if n == 0:
             continue
-        hits = sum(1 for i in range(n) if r1[i]["good"] or r2[i]["good"])
-        either_by_model[mid_] = {"n": n, "p_either": round(100.0 * hits / n)}
-        either_rows.extend(1 if (r1[i]["good"] or r2[i]["good"]) else 0 for i in range(n))
-    either = (round(100.0 * sum(either_rows) / len(either_rows)), len(either_rows)) if either_rows else None
+        mt = {"n": n}
+        for tier in TIERS:
+            tid = tier["id"]
+            hits = sum(1 for i in range(n) if r1[i][tid] or r2[i][tid])
+            mt[tid] = round(100.0 * hits / n)
+            either_counts[tid][0] += hits
+            either_counts[tid][1] += n
+        either_by_model[mid_] = mt
+
+    n_either = next((v[1] for v in either_counts.values() if v[1]), 0)
+    either = {
+        "n": n_either,
+        "p": {tid: (round(100.0 * hits / n) if n else None) for tid, (hits, n) in either_counts.items()},
+        "models": either_by_model,
+    }
 
     return {
         "mid": resort["mid"],
         "top": resort["top"],
         "base": resort["base"],
         "days": days_out,
-        "either_day": {"p": either[0] if either else None, "n": either[1] if either else 0,
-                       "models": either_by_model},
+        "either_day": either,
         "models": model_meta,
     }
 
@@ -370,7 +393,7 @@ def summarise_resort(resort, mid_d, top_d):
 def cmd_update():
     print(f"snowcast: fetching ensembles for {', '.join(SKI_DAYS)} ...", file=sys.stderr)
     run = {
-        "v": 2,
+        "v": SCHEMA,
         "run_at_jst": now_jst(),
         "generated_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "ski_days": SKI_DAYS,
@@ -379,7 +402,7 @@ def cmd_update():
     for idx, r in enumerate(RESORTS):
         print(f"  {r['name']} ...", file=sys.stderr)
         if idx:
-            time.sleep(2)  # be polite to the free API
+            time.sleep(2)
         mid_d = fetch_vars(r, r["mid"], "snowfall,temperature_2m")
         top_d = fetch_vars(r, r["top"], "wind_speed_10m")
         run["resorts"][r["id"]] = summarise_resort(r, mid_d, top_d)
@@ -401,7 +424,7 @@ def load_history():
             continue
         try:
             rec = json.loads(line)
-            if rec.get("v") == 2:
+            if rec.get("v") == SCHEMA:
                 out.append(rec)
         except json.JSONDecodeError:
             pass
@@ -424,12 +447,13 @@ def print_summary(run):
             if not p:
                 print(f"  {day_label(day)}: out of range")
                 continue
-            print(f"  {day_label(day)}: GOOD DAY {p['p_good']}%  (n={p['n']}) | "
-                  f"median {p['median_fresh']:.0f} cm fresh (P10–P90 {p['p10_fresh']:.0f}–{p['p90_fresh']:.0f}) | "
-                  f"cold {p['p_cold']}% · calm {p['p_calm']}% · no-rain {p['p_no_rain']}% | "
-                  f"med temp {p['median_temp']:.0f}°C, wind {p['median_wind']:.0f} km/h")
+            print(f"  {day_label(day)}: n={p['n']}  GOOD {p['p_good']}% · POWDER {p['p_powder']}% · PERFECT {p['p_perfect']}%  | "
+                  f"med {p['median_fresh']:.0f} cm (P10–P90 {p['p10_fresh']:.0f}–{p['p90_fresh']:.0f}) · "
+                  f"cold {p['p_cold']}% calm {p['p_calm']}% no-rain {p['p_no_rain']}% | "
+                  f"{p['median_temp']:.0f}°C · wind {p['median_wind']:.0f} km/h")
         e = rr.get("either_day", {}).get("p")
-        print(f"  at least one good day: {e}%" if e is not None else "  at least one good day: –")
+        if e:
+            print(f"  either day: GOOD {e.get('good')}% · POWDER {e.get('powder')}% · PERFECT {e.get('perfect')}%")
 
 
 def cmd_report():
@@ -445,12 +469,12 @@ def cmd_report():
 def cmd_history():
     hist = load_history()
     if not hist:
-        print("No v2 runs yet.")
+        print("No runs yet.")
         return
     for r in RESORTS:
-        print(f"\n{r['name']} — chance of a good ski day")
-        print(f"  {'run (JST)':<22} {'lead':>5} {'members':>7} " +
-              " ".join(f"{day_label(d):>14}" for d in SKI_DAYS) + "   either")
+        print(f"\n{r['name']} — good / powder / perfect chance")
+        print(f"  {'run (JST)':<22} {'lead':>5} {'n':>4} " +
+              " ".join(f"{day_label(d):>20}" for d in SKI_DAYS) + f" {'either':>20}")
         for run in hist:
             rr = run["resorts"].get(r["id"], {})
             lead = (dt.date.fromisoformat(SKI_DAYS[0]) -
@@ -460,13 +484,16 @@ def cmd_history():
             for d in SKI_DAYS:
                 p = rr.get("days", {}).get(d, {}).get("pooled")
                 if p:
-                    cells.append(f"{p['p_good']:>13}%")
+                    cells.append(f"{p['p_good']:>6}/{p['p_powder']}/{p['p_perfect']}%")
                     n = p["n"]
                 else:
-                    cells.append(f"{'–':>14}")
+                    cells.append(f"{'–':>20}")
             e = rr.get("either_day", {}).get("p")
-            print(f"  {run['run_at_jst']:<22} {lead:>4}d {n:>7} " + " ".join(cells) +
-                  f"   {e if e is not None else '–'}%")
+            if e:
+                cells.append(f"{e['good']:>6}/{e['powder']}/{e['perfect']}%")
+            else:
+                cells.append(f"{'–':>20}")
+            print(f"  {run['run_at_jst']:<22} {lead:>4}d {n:>4} " + " ".join(f"{c:>20}" for c in cells))
 
 
 # ---------------------------------------------------------------- JMA climatology
@@ -503,7 +530,6 @@ def build_climatology(force=False):
     if CLIMATO.exists() and not force:
         return json.loads(CLIMATO.read_text())
     cache = json.loads(JMA_CACHE.read_text()) if JMA_CACHE.exists() else {}
-    # JSON turns the integer day keys into strings; normalise back
     cache = {k: {int(day): v for day, v in days.items()} for k, days in cache.items()}
     jobs = []
     for r in RESORTS:
@@ -543,6 +569,8 @@ def build_climatology(force=False):
                 deeps.append(b["depth"])
         s = sorted(sums)
         n = len(s)
+        daily = d19s + d20s
+        daily_sorted = sorted(daily)
         out[r["id"]] = {
             "station": st["name"],
             "elev": st["elev"],
@@ -550,8 +578,10 @@ def build_climatology(force=False):
             "first_year": CLIMATO_YEARS[0],
             "last_year": CLIMATO_YEARS[-1],
             "stats": dist_stats(s),
-            "p_ge_10": round(100.0 * sum(1 for v in s if v >= 10) / n),
-            "p_ge_20": round(100.0 * sum(1 for v in s if v >= 20) / n),
+            "daily_p_ge": {
+                str(t): round(100.0 * sum(1 for v in daily if v >= t) / len(daily))
+                for t in (3, 5, 10, 15, 20)
+            },
             "daily19": dist_stats(d19s),
             "daily20": dist_stats(d20s),
             "depth_median": round(pct(sorted(deeps), 50), 1) if deeps else None,
@@ -562,70 +592,44 @@ def build_climatology(force=False):
 
 # ---------------------------------------------------------------- report
 
-def needle_svg(p, accent, width=250, height=190):
-    """Semicircular probability needle: 0% left, 50% top, 100% right."""
-    cx, cy, r = width / 2, 122, 86
+def needle_svg(p, accent, width=180, height=126):
+    """Small semicircular probability needle: 0% left, 50% top, 100% right."""
+    cx, cy, r = width / 2, 74, 53
 
     def pt(prob, radius):
         theta = math.radians(180.0 - 1.8 * max(0.0, min(100.0, prob)))
         return cx + radius * math.cos(theta), cy - radius * math.sin(theta)
 
-    left = pt(0, r)
-    right = pt(100, r)
-    val = pt(p, r)
-    big_arc = 1 if p > 50 else 0
-
     def fmt(x, y):
         return f"{x:.1f} {y:.1f}"
 
-    parts = [f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" '
-             f'xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{p}% chance of a good ski day">']
-    # base arc + ticks
+    left, right, val = pt(0, r), pt(100, r), pt(p, r)
+    big_arc = 1 if p > 50 else 0
+    sw = 8.5
+
+    parts = [f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
+             f'style="width:100%;max-width:190px;height:auto;display:block;margin:0 auto" '
+             f'role="img" aria-label="{p}%">']
     parts.append(f'<path d="M {fmt(*left)} A {r} {r} 0 0 1 {fmt(*right)}" fill="none" '
-                 f'stroke="#e2e8f0" stroke-width="12" stroke-linecap="round"/>')
+                 f'stroke="#e2e8f0" stroke-width="{sw}" stroke-linecap="round"/>')
     for tp in (25, 50, 75):
-        x1, y1 = pt(tp, r - 8)
-        x2, y2 = pt(tp, r + 6)
+        x1, y1 = pt(tp, r - 6)
+        x2, y2 = pt(tp, r + 5)
         parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-                     f'stroke="#cbd5e1" stroke-width="1.5"/>')
-    for tp, anchor in ((0, "start"), (50, "middle"), (100, "end")):
-        lx, ly = pt(tp, r + 16)
-        parts.append(f'<text x="{lx:.1f}" y="{ly + 4:.1f}" font-size="10" fill="#94a3b8" '
-                     f'text-anchor="{anchor}">{tp}</text>')
-    # value arc
+                     f'stroke="#cbd5e1" stroke-width="1.3"/>')
     if p >= 0.5:
         parts.append(f'<path d="M {fmt(*left)} A {r} {r} 0 {big_arc} 1 {fmt(*val)}" fill="none" '
-                     f'stroke="{accent}" stroke-width="12" stroke-linecap="round"/>')
-    # needle
-    tip_x, tip_y = pt(p, r - 12)
-    tail_x, tail_y = pt(p, -12)
-    parts.append(f'<line x1="{tail_x:.1f}" y1="{tail_y:.1f}" x2="{tip_x:.1f}" y2="{tip_y:.1f}" '
-                 f'stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>')
-    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="5.5" fill="#0f172a"/>')
-    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="2" fill="#fff"/>')
-    # value + verdict below the dial
-    word = verdict_word(p)
-    parts.append(f'<text x="{width / 2:.1f}" y="{cy + 44:.1f}" text-anchor="middle" '
-                 f'font-size="34" font-weight="700" fill="#0f172a" '
-                 f'style="font-variant-numeric: tabular-nums">{p}%</text>')
-    parts.append(f'<text x="{width / 2:.1f}" y="{cy + 62:.1f}" text-anchor="middle" '
-                 f'font-size="11.5" fill="#64748b">{word}</text>')
+                     f'stroke="{accent}" stroke-width="{sw}" stroke-linecap="round"/>')
+    tx, ty = pt(p, r - 8)
+    bx, by = pt(p, -7)
+    parts.append(f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
+                 f'stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>')
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.2" fill="#0f172a"/>')
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="1.5" fill="#fff"/>')
+    parts.append(f'<text x="{cx:.1f}" y="{cy + 34:.1f}" text-anchor="middle" font-size="25" '
+                 f'font-weight="700" fill="#0f172a" style="font-variant-numeric: tabular-nums">{p}%</text>')
     parts.append("</svg>")
     return "".join(parts)
-
-
-def verdict_word(p):
-    if p >= 85:
-        return "very likely"
-    if p >= 65:
-        return "likely"
-    if p >= 40:
-        return "coin flip"
-    if p >= 20:
-        return "possible"
-    if p >= 8:
-        return "outside chance"
-    return "long shot"
 
 
 def model_join_date(run, m):
@@ -649,121 +653,129 @@ def build_report():
     * { box-sizing: border-box; }
     body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
            color: #0f172a; background: #f8fafc; }
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 34px 20px 60px; }
+    .wrap { max-width: 940px; margin: 0 auto; padding: 34px 20px 60px; }
     h1 { font-size: 30px; letter-spacing: -0.02em; margin: 0 0 4px; }
     h2 { font-size: 17px; margin: 34px 0 10px; }
-    h3 { font-size: 14px; margin: 0 0 12px; font-weight: 600; }
+    h3 { font-size: 14px; margin: 18px 0 8px; font-weight: 600; }
     .muted { color: #64748b; font-size: 12px; }
-    .topline { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
-    .banner { margin: 18px 0 26px; padding: 10px 14px; border: 1px solid #e2e8f0; border-radius: 10px;
+    .banner { margin: 18px 0 24px; padding: 10px 14px; border: 1px solid #e2e8f0; border-radius: 10px;
               background: #fff; font-size: 12.5px; color: #475569; }
-    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 18px 18px 14px;
+    .cards { display: grid; grid-template-columns: 1fr; gap: 16px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px 18px 12px;
             box-shadow: 0 1px 2px rgba(15,23,42,.04); }
-    .cardhead { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
-    .resort { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+    .cardhead { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+    .resort { font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
     .pill { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px;
             background: #f1f5f9; color: #475569; }
-    .needles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    .day { text-align: center; }
-    .daylabel { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #64748b;
-                font-weight: 600; margin-bottom: -4px; }
-    .daydetail { font-size: 11px; color: #64748b; margin-top: -4px; white-space: nowrap; }
-    .either { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef2f7; font-size: 12.5px;
-              display: flex; justify-content: space-between; align-items: center; }
-    .either b { font-size: 15px; }
-    .eitherbar { height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden; margin-top: 6px; }
-    .eitherbar > i { display: block; height: 100%; border-radius: 3px; }
+    .dayrow { display: grid; grid-template-columns: 70px repeat(3, 1fr) 140px; align-items: center;
+              gap: 10px; padding: 10px 0 6px; border-top: 1px solid #f1f5f9; }
+    .dayrow:first-of-type { border-top: 0; }
+    .dayname { font-size: 12px; font-weight: 650; color: #334155; letter-spacing: .04em; text-transform: uppercase; }
+    .dayname span { display: block; font-size: 11px; font-weight: 500; color: #94a3b8; letter-spacing: 0; text-transform: none; }
+    .tier { text-align: center; }
+    .tierlabel { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: #64748b; font-weight: 650; }
+    .daydetail { font-size: 11.5px; color: #64748b; line-height: 1.5; }
+    .eitherrow { display: flex; flex-wrap: wrap; gap: 14px; align-items: baseline; margin-top: 6px;
+                 padding-top: 10px; border-top: 1px solid #eef2f7; font-size: 12.5px; }
+    .eitherstat b { font-size: 14px; }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; vertical-align: 1px; }
     details { margin-top: 30px; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 18px; }
     summary { cursor: pointer; font-weight: 600; font-size: 13.5px; color: #334155; }
-    details table { margin-top: 10px; }
-    table { border-collapse: collapse; width: 100%; font-size: 12px; }
+    table { border-collapse: collapse; width: 100%; font-size: 11.5px; margin-top: 8px; }
     th, td { text-align: right; padding: 4px 6px; border-bottom: 1px solid #eef2f7; }
     th { color: #64748b; font-weight: 500; }
     th:first-child, td:first-child { text-align: left; white-space: nowrap; }
     .note { padding: 10px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff;
-            font-size: 12.5px; color: #475569; margin-top: 16px; }
+            font-size: 12.5px; color: #475569; margin-top: 12px; }
+    @media (max-width: 700px) {
+      .dayrow { grid-template-columns: 62px repeat(3, 1fr); }
+      .daydetail { grid-column: 1 / -1; padding-left: 72px; }
+    }
     """
 
     parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>Good ski day? — Jan 19–20, 2027</title>"
              f"<meta name='viewport' content='width=device-width, initial-scale=1'><style>{css}</style></head><body><div class='wrap'>"]
 
     parts.append("<h1>Will it be a good ski day?</h1>")
-    if run:
-        parts.append(f"<div class='topline'><div class='muted'>Tue Jan 19 &amp; Wed Jan 20, 2027 · "
-                     f"Furano · Rusutsu · Kiroro · updated {run['run_at_jst']}</div></div>")
-    else:
-        parts.append("<div class='muted'>No runs yet.</div>")
-
     if not run:
-        parts.append("<div class='note'>Run <code>python3 snowcast.py update</code> to fetch a forecast.</div></div></body></html>")
+        parts.append("<div class='muted'>No runs yet.</div>"
+                     "<div class='note'>Run <code>python3 snowcast.py update</code> to fetch a forecast.</div></div></body></html>")
         html = "".join(parts)
         REPORT.write_text(html)
         INDEX.write_text(html)
         return
 
+    parts.append(f"<div class='muted'>Tue Jan 19 &amp; Wed Jan 20, 2027 · Furano · Rusutsu · Kiroro · "
+                 f"updated {run['run_at_jst']}</div>")
+
     # model coverage banner
     any_rr = next(iter(run["resorts"].values()))
     meta = any_rr.get("models", {})
-    reach = []
     in_range = [m for m in meta.values() if m.get("in_range")]
+    reach = []
     for m in meta.values():
         if m.get("in_range"):
             reach.append(f"{m['label']} ✓")
         else:
             jd = model_join_date(run, m)
             reach.append(f"{m['label']} from ~{jd.strftime('%b %-d')}" if jd else f"{m['label']} ?")
+    cover_note = ""
     if len(in_range) == 1 and in_range[0].get("label") == "GEM":
         cover_note = ("<b>Heads up:</b> right now only the long-range GEM ensemble (25-day) reaches these dates — "
                       "a rough prior, not a real forecast. ")
-    else:
-        cover_note = ""
-    parts.append(f"<div class='banner'>{cover_note}Ensemble coverage: {' · '.join(reach)}. "
-                 f"A <i>good ski day</i> = ≥{FRESH_THRESHOLD_CM:.0f} cm fresh in the 24 h to 9 a.m., "
-                 f"mid-mountain morning temp ≤ {COLD_TEMP_C:.0f}°C, and summit wind ≤ {WIND_LIMIT_KMH:.0f} km/h.</div>")
+    tier_txt = " · ".join(
+        f"<b>{t['label']}</b> ≥{t['fresh']:.0f} cm, ≤{t['temp']:.0f}°C, wind ≤{t['wind']:.0f} km/h"
+        for t in TIERS)
+    parts.append(f"<div class='banner'>{cover_note}Ensemble coverage: {' · '.join(reach)}.<br>"
+                 f"Tiers add to “no rain” (daytime max &lt; +1 °C) and fresh snow in the 24 h to 9 a.m. at mid-mountain: "
+                 f"{tier_txt}.</div>")
 
-    parts.append("<div class='grid'>")
+    # cards
+    parts.append("<div class='cards'>")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
         ac = ACCENTS[r["id"]]
         parts.append("<div class='card'>")
         parts.append(f"<div class='cardhead'><div class='resort'>{r['name']}</div>"
-                     f"<span class='pill'>mid {r['mid']} m</span></div>")
-        parts.append("<div class='needles'>")
+                     f"<span class='pill'>mid {r['mid']} m · summit {r['top']} m</span></div>")
         for day in SKI_DAYS:
             p = rr["days"].get(day, {}).get("pooled")
-            parts.append("<div class='day'>")
-            parts.append(f"<div class='daylabel'>{day_label(day)}</div>")
+            d = dt.date.fromisoformat(day)
+            parts.append("<div class='dayrow'>")
+            parts.append(f"<div class='dayname'>{d.strftime('%a')}<span>{d.strftime('%b')} {d.day}</span></div>")
             if p:
-                parts.append(needle_svg(p["p_good"], ac))
-                parts.append(f"<div class='daydetail'>{p['median_fresh']:.0f} cm · {p['median_temp']:.0f}°C · {p['median_wind']:.0f} km/h</div>")
+                for tier in TIERS:
+                    parts.append(f"<div class='tier'><div class='tierlabel'>{tier['label']}</div>"
+                                 f"{needle_svg(p['p_' + tier['id']], ac)}</div>")
+                parts.append(f"<div class='daydetail'>med <b>{p['median_fresh']:.0f} cm</b> fresh<br>"
+                             f"{p['median_temp']:.0f}°C · wind {p['median_wind']:.0f} km/h</div>")
             else:
-                parts.append("<div class='daydetail' style='padding:60px 0'>out of range</div>")
+                parts.append("<div class='tier' style='grid-column: 2 / -1; text-align:left'>"
+                             "<span class='muted'>out of range</span></div>")
             parts.append("</div>")
-        parts.append("</div>")  # needles
-
-        e = rr.get("either_day", {}).get("p")
-        if e is not None:
-            parts.append(f"<div class='either'><span>At least one good day</span><b>{e}%</b></div>"
-                         f"<div class='eitherbar'><i style='width:{e}%;background:{ac}'></i></div>")
+        e = rr.get("either_day", {}).get("p") or {}
+        if e:
+            stats = "".join(
+                f"<span class='eitherstat'><i class='dot' style='background:{ac}'></i>{t['label']} <b>{e.get(t['id'])}%</b></span>"
+                for t in TIERS)
+            parts.append(f"<div class='eitherrow'><span class='muted'>At least one across the two days</span>{stats}</div>")
         n = next((d["pooled"]["n"] for d in rr["days"].values() if d.get("pooled")), 0)
         mods = ", ".join(m["label"] for m in rr["models"].values() if m.get("in_range"))
         parts.append(f"<div class='muted' style='margin-top:8px'>{n} ensemble members · {mods or '—'}</div>")
-        parts.append("</div>")  # card
-    parts.append("</div>")  # grid
+        parts.append("</div>")
+    parts.append("</div>")
 
     # details
-    parts.append("<details><summary>What's behind the needle</summary>")
-    parts.append(f"<div class='note' style='margin-top:10px'>For each ensemble member (a perturbed forecast run), a ski day is "
-                 f"<b>good</b> when all of these hold:<br>"
-                 f"• ≥{FRESH_THRESHOLD_CM:.0f} cm fresh snow in the 24 h ending 09:00 JST at mid-mountain<br>"
-                 f"• morning temperature at mid-mountain ≤ {COLD_TEMP_C:.0f}&nbsp;°C (dry snow, no wet/rain)<br>"
-                 f"• daytime (09–16) max temperature at mid-mountain &lt; +{RAIN_TEMP_C:.0f}&nbsp;°C<br>"
-                 f"• daytime (09–16) max 10 m wind at the summit ≤ {WIND_LIMIT_KMH:.0f} km/h (lifts running, snow not scoured)<br>"
-                 f"The needle is the fraction of members that meet all four. Median line under each needle is the "
-                 f"middle member's fresh snow, 9 a.m. temperature, and summit wind. "
-                 f"<b>Forecast skill caveat:</b> day-specific skill fades past ~10 days; treat anything more than a week out as a trend.</div>")
+    parts.append("<details><summary>What's behind the needles</summary>")
+    parts.append("<div class='note'>Each ensemble member (a perturbed forecast run) is scored against three nested tiers "
+                 "for each ski day. The needle is the % of members that pass.<br>"
+                 + "".join(
+                     f"• <b>{t['label']}</b> — ≥{t['fresh']:.0f} cm fresh (24 h to 09:00 JST, mid-mountain), "
+                     f"09:00 temp ≤ {t['temp']:.0f}&nbsp;°C, daytime max &lt; +{RAIN_TEMP_C:.0f}&nbsp;°C, "
+                     f"daytime max summit wind ≤ {t['wind']:.0f} km/h<br>" for t in TIERS)
+                 + "Under each day are the middle member's fresh snow, 9 a.m. temperature and summit wind. "
+                 "Day-specific forecast skill fades past ~10 days (NOAA: ~90% at 5 days, ~80% at 7, ~50% at 10) — "
+                 "treat the needles as a trend until about Jan 13–16.</div>")
 
     # per-model table
     parts.append("<h2>By model</h2>")
@@ -771,8 +783,8 @@ def build_report():
         rr = run["resorts"][r["id"]]
         parts.append(f"<h3>{r['name']}</h3>")
         parts.append("<table><tr><th>model</th><th>members</th>"
-                     "<th>Jan 19 fresh (med)</th><th>Jan 19 good</th>"
-                     "<th>Jan 20 fresh (med)</th><th>Jan 20 good</th></tr>")
+                     "<th>Jan 19 fresh</th><th>Jan 19 G / P / Pf</th>"
+                     "<th>Jan 20 fresh</th><th>Jan 20 G / P / Pf</th></tr>")
         for mid_, meta_m in rr["models"].items():
             d1 = rr["days"][SKI_DAYS[0]]["models"].get(mid_, {})
             d2 = rr["days"][SKI_DAYS[1]]["models"].get(mid_, {})
@@ -782,9 +794,10 @@ def build_report():
                 parts.append(f"<tr><td>{meta_m['label']}</td><td colspan='5' class='muted'>{jtxt}</td></tr>")
             else:
                 def cell(d):
-                    if d.get("n"):
-                        return f"{d['median_fresh']:.0f} cm", f"{d['p_good']}%"
-                    return "–", "–"
+                    if not d.get("n"):
+                        return "–", "–"
+                    return (f"{d['median_fresh']:.0f} cm",
+                            f"{d['p_good']}/{d['p_powder']}/{d['p_perfect']}%")
                 f1, g1 = cell(d1)
                 f2, g2 = cell(d2)
                 nm = d1.get("n") or d2.get("n")
@@ -792,43 +805,47 @@ def build_report():
                              f"<td>{f2}</td><td>{g2}</td></tr>")
         parts.append("</table>")
 
-    # breakdown table (pooled)
+    # pooled breakdown
     parts.append("<h2>Condition breakdown (pooled)</h2>")
-    parts.append("<table><tr><th>resort / day</th><th>good day</th><th>≥10 cm fresh</th>"
-                 "<th>cold ≤-4°C</th><th>calm ≤50 km/h</th><th>no rain</th>"
-                 "<th>median fresh</th><th>P10–P90 fresh</th></tr>")
+    parts.append("<table><tr><th>resort · day</th><th>Good</th><th>Powder</th><th>Perfect</th>"
+                 "<th>≥3 cm</th><th>≥10 cm</th><th>≥20 cm</th>"
+                 "<th>cold ≤-4°</th><th>wind ≤30</th><th>no rain</th>"
+                 "<th>med fresh</th><th>P10–P90</th></tr>")
     for r in RESORTS:
         rr = run["resorts"][r["id"]]
         for day in SKI_DAYS:
             p = rr["days"].get(day, {}).get("pooled")
             if not p:
-                parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td><td colspan='7' class='muted'>out of range</td></tr>")
+                parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td><td colspan='11' class='muted'>out of range</td></tr>")
                 continue
-            parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td><td>{p['p_good']}%</td>"
-                         f"<td>{p['p_snow10']}%</td><td>{p['p_cold']}%</td><td>{p['p_calm']}%</td>"
-                         f"<td>{p['p_no_rain']}%</td><td>{p['median_fresh']:.0f} cm</td>"
-                         f"<td>{p['p10_fresh']:.0f}–{p['p90_fresh']:.0f} cm</td></tr>")
+            parts.append(f"<tr><td>{r['name']} · {day_label(day)}</td>"
+                         f"<td>{p['p_good']}%</td><td>{p['p_powder']}%</td><td>{p['p_perfect']}%</td>"
+                         f"<td>{p['p_snow3']}%</td><td>{p['p_snow10']}%</td><td>{p['p_snow20']}%</td>"
+                         f"<td>{p['p_cold']}%</td><td>{p['p_calm']}%</td><td>{p['p_no_rain']}%</td>"
+                         f"<td>{p['median_fresh']:.0f} cm</td><td>{p['p10_fresh']:.0f}–{p['p90_fresh']:.0f} cm</td></tr>")
     parts.append("</table>")
 
-    # climatology line
-    parts.append("<h2>Climatology context</h2><div class='muted'>JMA valley stations (well below the slopes), 1991–2025:</div>")
+    # climatology
+    parts.append("<h2>Climatology context</h2>")
+    parts.append("<div class='muted'>JMA valley stations (well below the slopes), 1991–2025 — per-day snowfall frequency:</div>")
     parts.append("<table><tr><th>resort (station)</th><th>elev</th><th>Jan 19 avg</th><th>Jan 20 avg</th>"
-                 "<th>2-day avg</th><th>years ≥10 cm (2-day)</th></tr>")
+                 "<th>≥3 cm/day</th><th>≥10 cm/day</th><th>≥20 cm/day</th></tr>")
     for r in RESORTS:
         c = clim.get(r["id"])
         if not c or not c.get("stats"):
             continue
-        s = c["stats"]
+        g = c.get("daily_p_ge", {})
         parts.append(f"<tr><td>{r['name']} ({c['station']})</td><td>{c['elev']} m</td>"
                      f"<td>{c['daily19']['mean']:.0f} cm</td><td>{c['daily20']['mean']:.0f} cm</td>"
-                     f"<td>{s['mean']:.0f} cm</td><td>{c['p_ge_10']}%</td></tr>")
+                     f"<td>{g.get('3', '–')}%</td><td>{g.get('10', '–')}%</td><td>{g.get('20', '–')}%</td></tr>")
     parts.append("</table>")
 
     # history
-    parts.append("<h2>Run history</h2><div class='muted'>Good-day chance from each run — watch it settle as Jan 19–20 gets closer.</div>")
+    parts.append("<h2>Run history</h2>")
+    parts.append("<div class='muted'>Good / powder / perfect chance from each run — watch it settle as Jan 19–20 gets closer.</div>")
     parts.append("<table><tr><th>run (JST)</th><th>lead</th>" +
-                 "".join(f"<th>{r['name']} · {day_label(d)}</th>" for r in RESORTS for d in SKI_DAYS) +
-                 "<th>either day</th></tr>")
+                 "".join(f"<th>{r['name']} · {d[5:]}</th>" for r in RESORTS for d in SKI_DAYS) +
+                 "</tr>")
     for run_i in hist:
         lead = (dt.date.fromisoformat(SKI_DAYS[0]) -
                 dt.datetime.strptime(run_i["run_at_jst"], "%Y-%m-%d %H:%M JST").date()).days
@@ -837,12 +854,8 @@ def build_report():
             rr = run_i["resorts"].get(r["id"], {})
             for d in SKI_DAYS:
                 p = rr.get("days", {}).get(d, {}).get("pooled")
-                parts.append(f"<td>{p['p_good']}%</td>" if p else "<td>–</td>")
-        vals = []
-        for r in RESORTS:
-            e = run_i["resorts"].get(r["id"], {}).get("either_day", {}).get("p")
-            vals.append(f"{r['name'].lower()} {e}%" if e is not None else f"{r['name'].lower()} –")
-        parts.append(f"<td class='muted'>{' · '.join(vals)}</td></tr>")
+                parts.append(f"<td>{p['p_good']}/{p['p_powder']}/{p['p_perfect']}%</td>" if p else "<td>–</td>")
+        parts.append("</tr>")
     parts.append("</table>")
 
     parts.append("<div class='muted' style='margin-top:24px'>Data: Open-Meteo ensemble API (ECMWF IFS/AIFS, NCEP GFS, DWD ICON, CMC GEM); "
@@ -857,7 +870,7 @@ def build_report():
 # ---------------------------------------------------------------- cli
 
 def main():
-    ap = argparse.ArgumentParser(description="Good-ski-day probability for Furano / Rusutsu / Kiroro")
+    ap = argparse.ArgumentParser(description="Good / powder / perfect powder chance for Furano, Rusutsu, Kiroro")
     ap.add_argument("cmd", choices=["update", "report", "climatology", "history"], nargs="?", default="update")
     ap.add_argument("--force-climatology", action="store_true")
     args = ap.parse_args()
@@ -869,7 +882,9 @@ def main():
         out = build_climatology(force=args.force_climatology)
         for rid, c in out.items():
             s = c["stats"]
-            print(f"{rid}: {c['years']} yrs  mean {s['mean']}  median {s['median']}  P(≥10cm/2d) {c['p_ge_10']}%")
+            g = c["daily_p_ge"]
+            print(f"{rid}: {c['years']} yrs  mean {s['mean']}  median {s['median']}  "
+                  f"daily ≥3cm {g.get('3')}%  ≥10cm {g.get('10')}%  ≥20cm {g.get('20')}%")
     elif args.cmd == "history":
         cmd_history()
 
